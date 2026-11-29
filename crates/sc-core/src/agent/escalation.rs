@@ -400,14 +400,16 @@ pub(super) fn done_steer(registry: &ToolRegistry, check_done: bool) -> String {
     // let a region rename finish a request for motion. The done-check judges at `finish`.
     if check_done {
         return format!(
-            "The verification above is GREEN — that means nothing is broken, NOT that the task              is done. Running it again will return the same. If your edits now make the program              do what the task asks, call `{finish}` with a one-line `summary`. If they do not              yet, keep editing toward the task."
+            "The verification above is GREEN — that means nothing is broken, NOT that the task \
+             is done. Running it again will return the same. If your edits now make the program \
+             do what the task asks, call `{finish}`. If they do not yet, keep editing toward the \
+             task."
         );
     }
     format!(
         "THE WORK IS VERIFIED AND YOU ARE DONE. You changed the workspace this run and the \
          verification above is GREEN. Running the check again will return exactly this — it \
-         cannot tell you anything new. Call `{finish}` NOW with a one-line `summary` of what \
-         you changed. Do not re-verify, do not re-read, do not restate the work: `{finish}` \
+         cannot tell you anything new. Call `{finish}` NOW. Do not re-verify, do not re-read, do not restate the work: `{finish}` \
          is the only correct call this turn."
     )
 }
@@ -424,7 +426,6 @@ pub(super) fn finished_stall_directive(registry: &ToolRegistry) -> String {
     format!(
         "STOP — you are repeating yourself. The change is MADE and the verification is GREEN. \
          There is nothing left to check: every re-run returns the same green result. Call \
-         `{finish}` this turn with a one-line `summary` of the change. Any other tool call is \
-         wasted."
+         `{finish}` this turn. Any other tool call is wasted."
     )
 }

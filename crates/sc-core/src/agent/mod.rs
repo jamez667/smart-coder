@@ -1430,8 +1430,9 @@ pub fn run_agent_observed(
                                         advice: why.clone(),
                                     });
                                     let o = format!(
-                                        "finish refused — the build passes, but the change does                                          not do the task yet: {why}
-Keep working on the task,                                          then call finish again."
+                                        "finish refused — the build passes, but the change does \
+                                         not do the task yet: {why}\nKeep working on the task, \
+                                         then call finish again."
                                     );
                                     if plan.record_attempt() > cfg.step_retry_budget {
                                         plan.fail_active();

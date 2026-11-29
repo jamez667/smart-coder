@@ -7,6 +7,7 @@
 
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use sc_core::{run_agent_recovering, AgentConfig, AgentReport, ParseRepair};
 use sc_model::{
@@ -57,14 +58,15 @@ impl ModelBackend for Scripted {
 }
 
 fn green_repo() -> PathBuf {
+    // A counter, not the clock: two tests starting together read the same nanos on Windows,
+    // shared one directory, and the first to finish deleted it from under the other.
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
     let ws = std::env::temp_dir().join(format!(
         "sc-core-done-{}-{}",
         std::process::id(),
-        std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap()
-            .as_nanos()
+        NEXT.fetch_add(1, Ordering::Relaxed)
     ));
+    let _ = std::fs::remove_dir_all(&ws);
     std::fs::create_dir_all(&ws).unwrap();
     std::fs::write(
         ws.join("impl.sh"),
@@ -136,7 +138,7 @@ fn a_finish_with_nothing_changed_is_refused_without_asking_the_judge() {
 
     let report = run(&model, &judge, &ws, &checked());
 
-    assert!(report.finished);
+    assert!(report.finished, "stopped {:?}", report.stop_reason);
     assert!(model.saw("you have not changed anything"));
     assert_eq!(
         judge.remaining(),
