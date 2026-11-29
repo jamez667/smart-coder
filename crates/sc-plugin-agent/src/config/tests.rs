@@ -4,7 +4,8 @@
 use std::sync::Arc;
 
 use super::file::{
-    is_gemini_url, parse_config, serialize_config, ConfigFields, GEMINI_OPENAI_BASE_URL,
+    is_gemini_url, parse_config, remote_port_from, serialize_config, ConfigFields,
+    GEMINI_OPENAI_BASE_URL,
 };
 use super::types::{Connection, Provider, UiConfig};
 use super::workspace::{detect_verify_command, repo_overview, source_files};
@@ -48,6 +49,34 @@ fn the_endpoint_agnostic_knobs_round_trip() {
     );
     assert_eq!(back.yolo, Some(true));
     assert_eq!(back.dry_run, Some(true));
+}
+
+/// The phone mirror is off unless asked for, the env wins over the file both ways, and the
+/// switch survives a save.
+#[test]
+fn the_remote_mirror_is_opt_in_and_env_wins() {
+    let off = ConfigFields::default();
+    let on = parse_config(&serialize_config(&ConfigFields {
+        remote: Some(true),
+        remote_port: Some(9000),
+        ..ConfigFields::default()
+    }));
+    assert_eq!((on.remote, on.remote_port), (Some(true), Some(9000)));
+
+    assert_eq!(remote_port_from(None, None, &off), None, "absent means off");
+    assert_eq!(remote_port_from(None, None, &on), Some(9000));
+    assert_eq!(remote_port_from(Some("1"), None, &off), Some(8178));
+    assert_eq!(
+        remote_port_from(Some("0"), None, &on),
+        None,
+        "SC_REMOTE=0 overrides the file"
+    );
+    assert_eq!(remote_port_from(Some("1"), Some("8200"), &on), Some(8200));
+    assert_eq!(
+        parse_config(r#"{"remote":"yes"}"#).remote,
+        None,
+        "non-bool is absent"
+    );
 }
 
 /// **A lost or malformed posture flag must never read as `true`.**

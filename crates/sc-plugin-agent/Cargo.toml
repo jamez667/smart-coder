@@ -31,4 +31,7 @@ sc-verify = { path = "../sc-verify" }
 sc-index = { path = "../sc-index" }
 sc-fsutil = { path = "../sc-fsutil" }
 sc-proto = { path = "../sc-proto" }
+# The phone mirror (spec 18): the server the desktop used to run, now beside the run it
+# mirrors. `scripts/check.*` keeps it out of the editor's tree; this crate is not in it.
+sc-web = { path = "../sc-web" }
 serde_json = { workspace = true }

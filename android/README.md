@@ -2,7 +2,7 @@
 
 The phone client for `smart-coder`. It runs in two modes:
 
-- **Remote mirror** — attach to a live `sc-win` desktop session over Tailscale
+- **Remote mirror** — attach to a live desktop agent session (served by the agent plugin) over Tailscale
   (chat, activity feed, approve/send-back, project switch). This mirrors the
   desktop's running session; see the phone-mirror pieces `sc-web` + `sc-iterate`
   in the workspace.

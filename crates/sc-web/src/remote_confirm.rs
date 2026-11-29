@@ -98,6 +98,23 @@ impl RemoteConfirmer {
         }
     }
 
+    /// Settle `id` WITHOUT sending — the owning process answered it itself (the desktop's
+    /// own approvals panel), so the reply already went out. Removing the waiter keeps a later
+    /// phone `/approve` from answering it a second time, and the `ConfirmResolved` clears
+    /// the prompt on every phone. A no-op for an id already settled.
+    pub fn forget(&self, id: u64, allowed: bool) {
+        let had = self.pending.lock().unwrap().waiters.remove(&id).is_some();
+        if had {
+            self.hub.push(AgentEvent::ConfirmResolved { id, allowed });
+        }
+    }
+
+    /// Whether `id` is still waiting for an answer. The owning process polls this to drop
+    /// its own copy of a prompt a phone has already answered.
+    pub fn is_pending(&self, id: u64) -> bool {
+        self.pending.lock().unwrap().waiters.contains_key(&id)
+    }
+
     /// Deny every outstanding waiter — used on cancel/shutdown so a run blocked on a
     /// human can unwind instead of hanging. Each denied waiter also emits a
     /// `ConfirmResolved` so viewers clear their prompts.
@@ -223,6 +240,34 @@ mod tests {
             worker.join().unwrap(),
             Confirmation::Deny("run cancelled".into())
         );
+    }
+
+    #[test]
+    fn forget_settles_once_and_blocks_a_later_remote_answer() {
+        let hub = Hub::new();
+        let confirmer = RemoteConfirmer::new(hub.clone());
+        let (tx, rx) = std::sync::mpsc::channel();
+        let id = confirmer.register("cargo build", "shell blocked", tx);
+        assert!(confirmer.is_pending(id));
+
+        confirmer.forget(id, true);
+        assert!(!confirmer.is_pending(id));
+        assert!(
+            rx.try_recv().is_err(),
+            "forget must not send — the owner already replied"
+        );
+        assert!(
+            !confirmer.resolve(id, Confirmation::AllowOnce),
+            "a phone answer after a local one is refused"
+        );
+        confirmer.forget(id, true);
+        let resolved = hub
+            .since(0)
+            .0
+            .iter()
+            .filter(|e| matches!(e, AgentEvent::ConfirmResolved { .. }))
+            .count();
+        assert_eq!(resolved, 1, "a second forget announces nothing");
     }
 
     #[test]

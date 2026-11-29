@@ -50,8 +50,21 @@ pub enum AskKind {
 }
 
 /// The run panel: what happened, and the box to say what to do next.
-pub fn run_panel(rows: &[Row], running: bool, has_workspace: bool, kind_label: &str) -> Content {
+pub fn run_panel(
+    rows: &[Row],
+    running: bool,
+    has_workspace: bool,
+    kind_label: &str,
+    remote: Option<&str>,
+) -> Content {
     let mut children = Vec::new();
+
+    // Pinned above the feed, so clearing the feed does not lose the phone's URL.
+    if let Some(line) = remote {
+        children.push(Content::Text {
+            markdown: line.to_string(),
+        });
+    }
 
     if rows.is_empty() {
         // Two different empties: "nothing yet" and "working" are different states, and a
@@ -370,7 +383,7 @@ mod tests {
 
     #[test]
     fn the_run_panel_always_carries_a_composer() {
-        let c = run_panel(&[], false, true, "Task");
+        let c = run_panel(&[], false, true, "Task", None);
         let Content::Stack { children } = &c else {
             panic!("expected a stack");
         };
@@ -385,7 +398,7 @@ mod tests {
         // A failed step rendering identically to a successful one is a feed that hides
         // its own failures.
         let rows = vec![Row::ok("·", "fine"), Row::err("✗", "broke")];
-        let items = rows_of(&run_panel(&rows, false, true, "Task"));
+        let items = rows_of(&run_panel(&rows, false, true, "Task", None));
         assert_eq!(items.len(), 2);
         assert!(items[0].severity.is_none());
         assert_eq!(items[1].severity, Some(Severity::Error));
@@ -490,7 +503,7 @@ mod tests {
 
     #[test]
     fn without_a_project_the_empty_run_panel_says_so() {
-        let c = run_panel(&[], false, false, "Task");
+        let c = run_panel(&[], false, false, "Task", None);
         let Content::Stack { children } = &c else {
             panic!("expected a stack");
         };

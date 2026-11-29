@@ -47,8 +47,12 @@ impl Hub {
     /// Append an event to the broadcast buffer.
     pub fn push(&self, event: AgentEvent) {
         let mut g = self.inner.lock().unwrap();
-        if matches!(event, AgentEvent::Stopped { .. }) {
-            g.done = true;
+        match event {
+            AgentEvent::Stopped { .. } => g.done = true,
+            // A hub that outlives one run (the session mirror) sees the next one start: it is
+            // not done any more, or a phone shows "finished" through every run after the first.
+            AgentEvent::RunStarted { .. } => g.done = false,
+            _ => {}
         }
         g.events.push(event);
     }
@@ -173,6 +177,22 @@ mod tests {
         assert!(hub.is_done());
         let (_, _, done) = hub.since(0);
         assert!(done);
+    }
+
+    #[test]
+    fn the_next_run_starting_clears_done() {
+        let hub = Hub::new();
+        hub.push(AgentEvent::Stopped {
+            reason: StopReason::Finished,
+        });
+        hub.push(AgentEvent::RunStarted {
+            task: "again".into(),
+            prompt_budget: 100,
+        });
+        assert!(
+            !hub.is_done(),
+            "a long-lived hub's second run is live, not finished"
+        );
     }
 
     #[test]

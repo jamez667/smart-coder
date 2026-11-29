@@ -117,27 +117,39 @@ impl RemoteMirror {
         q.drain(..).collect()
     }
 
-    fn push_inbound(&self, cmd: InboundCmd) {
+    /// Queue a command as if a remote client had sent it. The HTTP routes use this, and so
+    /// do tests that drive the owning process without a socket.
+    pub fn inject(&self, cmd: InboundCmd) {
         self.inbound.lock().unwrap().push_back(cmd);
     }
 }
 
-/// Serve the mirror on `addr`, returning the bound URL via `on_ready`, then blocking on
-/// the request loop until the process is killed. `mirror` is shared with the desktop app.
-pub fn serve_mirror(
-    mirror: RemoteMirror,
-    addr: &str,
-    token: &str,
-    on_ready: impl FnOnce(String),
-) -> std::io::Result<()> {
-    let server = Server::http(addr).map_err(|e| std::io::Error::other(e.to_string()))?;
-    on_ready(format!("http://{}", server.server_addr()));
-
-    for mut request in server.incoming_requests() {
-        let response = route(&mirror, token, &mut request);
-        let _ = request.respond(response);
-    }
-    Ok(())
+/// Bind the mirror on **`127.0.0.1:{port}`** and serve it on a background thread, returning
+/// the loopback URL it is reachable at.
+///
+/// Loopback is enforced here rather than left to the caller: the only remote path is the
+/// Tailscale tunnel (`tailscale serve` forwards to loopback), and a caller that passed
+/// `0.0.0.0` would put a bearer-token-only control surface on the LAN (spec 18). Port `0`
+/// picks a free port, for tests.
+///
+/// The bind happens before this returns, so a port already in use is the caller's error to
+/// report — keeping the [`std::io::ErrorKind`] (`AddrInUse`) so it can retry a restart race.
+/// The server thread runs until the process exits.
+pub fn start_mirror(mirror: RemoteMirror, port: u16, token: &str) -> std::io::Result<String> {
+    let server =
+        Server::http(("127.0.0.1", port)).map_err(|e| match e.downcast::<std::io::Error>() {
+            Ok(io) => *io,
+            Err(other) => std::io::Error::other(other.to_string()),
+        })?;
+    let url = format!("http://{}", server.server_addr());
+    let token = token.to_string();
+    std::thread::spawn(move || {
+        for mut request in server.incoming_requests() {
+            let response = route(&mirror, &token, &mut request);
+            let _ = request.respond(response);
+        }
+    });
+    Ok(url)
 }
 
 fn route(
@@ -211,7 +223,7 @@ fn route(
             }
             match parse_json_str(&body, "text").filter(|t| !t.trim().is_empty()) {
                 Some(text) => {
-                    mirror.push_inbound(InboundCmd::Chat(text));
+                    mirror.inject(InboundCmd::Chat(text));
                     json("{\"ok\":true}")
                 }
                 None => Response::from_string("missing text").with_status_code(400),
@@ -227,7 +239,7 @@ fn route(
             }
             match parse_json_str(&body, "path").filter(|p| !p.trim().is_empty()) {
                 Some(path) => {
-                    mirror.push_inbound(InboundCmd::Open(path));
+                    mirror.inject(InboundCmd::Open(path));
                     json("{\"ok\":true}")
                 }
                 None => Response::from_string("missing path").with_status_code(400),
@@ -250,7 +262,7 @@ fn route(
                 return unauthorized();
             }
             mirror.cancel.store(true, Ordering::Relaxed);
-            mirror.push_inbound(InboundCmd::Cancel);
+            mirror.inject(InboundCmd::Cancel);
             mirror.confirmer.deny_all("run cancelled");
             json("{\"ok\":true}")
         }
@@ -304,8 +316,8 @@ mod tests {
     #[test]
     fn inbound_queue_roundtrips_chat_and_cancel() {
         let m = RemoteMirror::new();
-        m.push_inbound(InboundCmd::Chat("hello".into()));
-        m.push_inbound(InboundCmd::Cancel);
+        m.inject(InboundCmd::Chat("hello".into()));
+        m.inject(InboundCmd::Cancel);
         let got = m.drain_inbound();
         assert_eq!(
             got,
@@ -325,6 +337,79 @@ mod tests {
         let body = events_body(&m.hub, 0);
         assert!(body.contains("\"ChatMessage\""), "{body}");
         assert!(body.contains("hi from desktop"), "{body}");
+    }
+
+    /// One raw HTTP/1.0 exchange; returns (status, body). A socket rather than calling
+    /// `route` directly, because what is under test is what the phone actually reaches.
+    /// 1.0, so the server closes the connection and `read_to_string` ends.
+    fn http(
+        url: &str,
+        method: &str,
+        path: &str,
+        bearer: Option<&str>,
+        body: &str,
+    ) -> (u16, String) {
+        use std::io::{Read, Write};
+        let addr = url.trim_start_matches("http://");
+        let mut s = std::net::TcpStream::connect(addr).expect("connect");
+        // A server that keeps the connection open must fail this test, not hang the suite.
+        s.set_read_timeout(Some(std::time::Duration::from_secs(5)))
+            .unwrap();
+        let auth = bearer
+            .map(|t| format!("Authorization: Bearer {t}\r\n"))
+            .unwrap_or_default();
+        write!(
+            s,
+            "{method} {path} HTTP/1.0\r\nHost: x\r\n{auth}Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+        .unwrap();
+        let mut out = String::new();
+        s.read_to_string(&mut out).unwrap();
+        let status = out
+            .split(' ')
+            .nth(1)
+            .and_then(|c| c.parse().ok())
+            .unwrap_or(0);
+        let body = out.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+        (status, body)
+    }
+
+    #[test]
+    fn the_served_mirror_is_loopback_authed_and_single_use() {
+        let m = RemoteMirror::new();
+        let url = start_mirror(m.clone(), 0, "tok").expect("bind a free loopback port");
+        assert!(url.starts_with("http://127.0.0.1:"), "loopback only: {url}");
+
+        // No token, wrong token, and a POST authed only by `?k=` are all refused.
+        assert_eq!(http(&url, "GET", "/status", None, "").0, 401);
+        assert_eq!(http(&url, "GET", "/status?k=nope", None, "").0, 401);
+        assert_eq!(
+            http(&url, "POST", "/chat?k=tok", None, r#"{"text":"hi"}"#).0,
+            401
+        );
+        assert!(m.drain_inbound().is_empty());
+
+        let (code, body) = http(&url, "GET", "/status?k=tok", None, "");
+        assert_eq!(code, 200);
+        assert!(body.contains("\"mode\":\"mirror\""), "{body}");
+
+        assert_eq!(
+            http(&url, "POST", "/chat", Some("tok"), r#"{"text":"fix it"}"#).0,
+            200
+        );
+        assert_eq!(m.drain_inbound(), vec![InboundCmd::Chat("fix it".into())]);
+
+        let (tx, rx) = std::sync::mpsc::channel();
+        let id = m.register_confirm("cargo test", "shell blocked", tx);
+        let approve = format!(r#"{{"id":{id}}}"#);
+        assert_eq!(http(&url, "POST", "/approve", Some("tok"), &approve).0, 200);
+        assert_eq!(rx.try_recv().unwrap(), sc_core::Confirmation::AllowOnce);
+        assert_eq!(
+            http(&url, "POST", "/approve", Some("tok"), &approve).0,
+            404,
+            "a replayed approve must not land on anything"
+        );
     }
 
     #[test]

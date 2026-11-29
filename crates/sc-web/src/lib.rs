@@ -18,7 +18,7 @@ mod swarm_server;
 pub use comply_server::{serve_comply, ComplyRun, FrameworkEntry};
 pub use hub::{sse_frame, FnHubSink, Hub, HubSink};
 pub use iterate_server::{serve_iterate, IterateServer};
-pub use mirror_server::{serve_mirror, InboundCmd, RemoteMirror};
+pub use mirror_server::{start_mirror, InboundCmd, RemoteMirror};
 pub use remote_confirm::RemoteConfirmer;
 pub use server::{events_body, parse_from, serve, WebRun};
 

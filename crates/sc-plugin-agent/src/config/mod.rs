@@ -22,6 +22,6 @@ mod workspace;
 #[cfg(test)]
 mod tests;
 
-pub use file::{log_dir, ConfigFields, GEMINI_OPENAI_BASE_URL};
+pub use file::{log_dir, remote_port, ConfigFields, GEMINI_OPENAI_BASE_URL};
 pub use types::{Connection, Provider, ToolCalling, UiConfig};
 pub use workspace::{default_workspace, detect_verify_command, repo_overview, source_files};

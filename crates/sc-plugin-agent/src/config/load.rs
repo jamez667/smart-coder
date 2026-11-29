@@ -179,6 +179,10 @@ impl UiConfig {
     /// spec 21 called out: a setting the app forgets is one the user re-enters forever. env vars
     /// still override on the next `load()`.
     pub fn save_config(&self) {
+        // The mirror switch has no field on `UiConfig` — only the plugin's startup reads it —
+        // so carry it over from the file as it stands rather than erase it on every save.
+        let prev = std::fs::read_to_string(config_file())
+            .map_or_else(|_| ConfigFields::default(), |t| parse_config(&t));
         let fields = ConfigFields {
             // The `mode` key is no longer written. It selected Craft vs Assistant when both
             // were one binary; they are now two products (spec 21), so the answer is which
@@ -207,6 +211,8 @@ impl UiConfig {
             unity_path: self.unity_path.clone(),
             yolo: self.yolo.then_some(true),
             dry_run: self.dry_run.then_some(true),
+            remote: prev.remote,
+            remote_port: prev.remote_port,
         };
         let path = config_file();
         if let Some(dir) = path.parent() {

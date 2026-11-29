@@ -92,6 +92,11 @@ pub struct ConfigFields {
     /// The Unity editor path override (Settings ▸ General). Blank ⇒ find it via the Hub
     /// convention, which is the common case; this is for the machine where that fails.
     pub unity_path: Option<String>,
+    /// Serve the phone mirror (spec 18). `SC_REMOTE` also turns it on; this is for the GUI
+    /// shortcut, which carries no env vars. Absent ⇒ off: nothing listens unless asked to.
+    pub remote: Option<bool>,
+    /// The mirror's loopback port (default 8178, where `tailscale serve` forwards).
+    pub remote_port: Option<u16>,
 }
 
 /// Pull the connection fields out of the config JSON. Any key may be absent; a
@@ -129,6 +134,11 @@ pub(super) fn parse_config(text: &str) -> ConfigFields {
         // `"yolo": "yes"` must fall back to the safe default, not enable it.
         yolo: v.get("yolo").and_then(|x| x.as_bool()),
         dry_run: v.get("dry_run").and_then(|x| x.as_bool()),
+        remote: v.get("remote").and_then(|x| x.as_bool()),
+        remote_port: v
+            .get("remote_port")
+            .and_then(|x| x.as_u64())
+            .and_then(|n| u16::try_from(n).ok()),
     }
 }
 
@@ -167,7 +177,47 @@ pub(super) fn serialize_config(f: &ConfigFields) -> String {
     };
     put_bool("yolo", &f.yolo);
     put_bool("dry_run", &f.dry_run);
+    put_bool("remote", &f.remote);
+    if let Some(port) = f.remote_port {
+        obj.insert("remote_port".to_string(), serde_json::Value::from(port));
+    }
     serde_json::Value::Object(obj).to_string()
+}
+
+/// The port the phone mirror should listen on, or `None` when it is off.
+///
+/// On when `SC_REMOTE` is set to anything but `0`/`false`/blank, or config.json has
+/// `"remote": true`. The port is `SC_REMOTE_PORT`, else `remote_port`, else 8178.
+pub fn remote_port() -> Option<u16> {
+    let file = std::fs::read_to_string(config_file())
+        .map_or_else(|_| ConfigFields::default(), |t| parse_config(&t));
+    let env = std::env::var("SC_REMOTE").ok();
+    remote_port_from(
+        env.as_deref(),
+        std::env::var("SC_REMOTE_PORT").ok().as_deref(),
+        &file,
+    )
+}
+
+/// [`remote_port`] without the environment, so the precedence can be tested.
+pub(super) fn remote_port_from(
+    env: Option<&str>,
+    env_port: Option<&str>,
+    file: &ConfigFields,
+) -> Option<u16> {
+    let env_on = env.map(|v| {
+        let v = v.trim().to_ascii_lowercase();
+        !matches!(v.as_str(), "" | "0" | "false" | "no" | "off")
+    });
+    if !env_on.unwrap_or(file.remote == Some(true)) {
+        return None;
+    }
+    Some(
+        env_port
+            .and_then(|p| p.trim().parse().ok())
+            .or(file.remote_port)
+            .unwrap_or(8178),
+    )
 }
 
 /// Whether `url` looks like Google's Gemini OpenAI-compat endpoint — used only by the migration

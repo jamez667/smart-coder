@@ -326,7 +326,6 @@ impl Default for App {
             .map(sc_win::filetree::full_rows)
             .unwrap_or_default();
         Self {
-            // Populated by `run()` when SC_REMOTE is set; default is local-only.
             // Connection inputs, seeded from the two connections resolved by `UiConfig::load`.
             picked_workspace,
             collapsed_dirs,

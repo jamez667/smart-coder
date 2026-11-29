@@ -55,10 +55,16 @@ model — that's how most of the logic is proven.
 The phone client (`android/`, app id `com.smartcoder.remote`, `minSdk = 26`) runs
 in **two modes**, and they share nothing but the app shell:
 
-- **Remote mirror.** Attaches to a *live* `sc-win` desktop session over Tailscale
-  — chat, activity feed, approve/send-back, project switch. The phone is a view
-  onto a run happening on the desktop; no agent runs here. Served by `sc-web`
-  from inside the desktop process, gated by a per-run token
+- **Remote mirror.** Attaches to a *live* desktop agent session over Tailscale
+  — activity feed, approve/deny, stop, and a message box that starts a run. The
+  phone is a view onto a run happening on the desktop; no agent runs here.
+  Served by `sc-web` from inside the **agent plugin's** process (spec 25), which
+  starts it when `SC_REMOTE` is set or config.json has `"remote": true`; gated by
+  a per-launch token. The port is `SC_REMOTE_PORT`, else config.json's
+  `remote_port`, else 8178 (where `tailscale serve` forwards); the env vars win
+  over the file both ways. The URL, token included, goes to the Plugins log and is
+  pinned above the Agent panel's feed. Switching projects from the phone is not
+  wired yet — that needs a host request no plugin has
   ([20](20-remote-review.md) covers the review surface this feeds).
 - **On-device.** The whole agent loop runs *on the phone*, with inference by
   Android **AICore (Gemini Nano)**. The core is called through the JNI bridge in

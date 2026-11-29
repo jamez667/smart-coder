@@ -45,14 +45,17 @@ use std::time::Duration;
 
 use sc_plugin_proto::manifest::{CommandDecl, Subscription};
 use sc_plugin_proto::{
-    to_line, HostMessage, Manifest, Outgoing, PanelDecl, PluginMessage, PROTOCOL_VERSION,
+    to_line, HostMessage, Manifest, NotifyLevel, Outgoing, PanelDecl, PluginMessage,
+    PROTOCOL_VERSION,
 };
 
 use sc_core::Confirmation;
 use sc_plugin_agent::board::SwarmBoard;
 use sc_plugin_agent::plan::Plan;
+use sc_plugin_agent::remote::Remote;
 use sc_plugin_agent::view::{agent_rows, swarm_rows, Row};
 use sc_plugin_agent::{ui, Pending, RunKind, Session, UiConfig, UiEvent};
+use sc_web::InboundCmd;
 use sc_workflow::Decision;
 
 const RUN: &str = "run";
@@ -63,6 +66,9 @@ const BOARD: &str = "board";
 /// One decision a blocked worker is waiting on.
 struct Ask {
     kind: AskKind,
+    /// The id the phone mirror knows this ask by, when one is serving. Either side may
+    /// answer; whichever does first settles it on the other (see [`pump_remote`]).
+    remote: Option<u64>,
 }
 
 enum AskKind {
@@ -95,6 +101,10 @@ struct State {
     /// The swarm's per-subtask board. A swarm's workers interleave in the feed; this
     /// is the same events folded by subtask id so each one has a current status.
     board: SwarmBoard,
+    /// The phone mirror, when `SC_REMOTE` or config.json asks for one.
+    remote: Option<Remote>,
+    /// What the run panel says about the mirror: its URL, or why it did not start.
+    remote_line: Option<String>,
 }
 
 /// How often the main loop wakes to drain the live session when the host has sent nothing.
@@ -133,6 +143,8 @@ fn main() {
         asks: Vec::new(),
         plan: Plan::default(),
         board: SwarmBoard::default(),
+        remote: None,
+        remote_line: None,
     };
 
     while tick(&rx, &mut state) {}
@@ -156,6 +168,9 @@ fn tick(rx: &std::sync::mpsc::Receiver<String>, state: &mut State) -> bool {
         Err(RecvTimeoutError::Timeout) => {}
         Err(RecvTimeoutError::Disconnected) => return false, // stdin closed; the host is gone
     }
+    // Before `drain`, which returns early with no run in flight — and a phone has to be able
+    // to start one.
+    pump_remote(state);
     drain(state);
     true
 }
@@ -165,9 +180,15 @@ fn handle(state: &mut State, msg: HostMessage) -> bool {
     match msg {
         HostMessage::Initialize { workspace, .. } => {
             state.workspace = workspace.map(std::path::PathBuf::from);
+            publish_projects(state);
             send(&PluginMessage::Initialized {
                 manifest: manifest(),
             });
+            // After the handshake: binding can wait out a restart race, and the host is
+            // waiting for `Initialized`, not for this.
+            if let Some(port) = sc_plugin_agent::config::remote_port() {
+                start_remote(state, port);
+            }
             push_all(state);
         }
 
@@ -178,12 +199,13 @@ fn handle(state: &mut State, msg: HostMessage) -> bool {
             if let Some(s) = state.session.take() {
                 s.cancel();
             }
-            state.asks.clear();
+            clear_asks(state, "the editor closed");
             return true;
         }
 
         HostMessage::WorkspaceChanged { workspace } => {
             state.workspace = workspace.map(std::path::PathBuf::from);
+            publish_projects(state);
             // A run belongs to the project it started in. Carrying one across a switch
             // would have it editing files nobody is looking at.
             if let Some(s) = state.session.take() {
@@ -192,7 +214,7 @@ fn handle(state: &mut State, msg: HostMessage) -> bool {
                     .rows
                     .push(Row::err("⚠", "cancelled — the project changed"));
             }
-            state.asks.clear();
+            clear_asks(state, "the project changed");
             state.plan = Plan::default();
             state.board = SwarmBoard::default();
             push_all(state);
@@ -270,6 +292,9 @@ fn answer(state: &mut State, args: &[String]) {
             };
             let allowed = !matches!(c, Confirmation::Deny(_));
             let _ = reply.send(c);
+            if let (Some(r), Some(id)) = (&state.remote, ask.remote) {
+                r.mirror.confirmer().forget(id, allowed);
+            }
             state.rows.push(if allowed {
                 Row::ok("✓", format!("approved  {command}"))
             } else {
@@ -312,6 +337,9 @@ fn start(state: &mut State, task: String) {
     cfg.resolve_stages();
 
     state.rows.push(Row::ok("❯", task.clone()));
+    if let Some(r) = &state.remote {
+        r.push_chat("you", task.clone());
+    }
     state.plan = Plan::default();
     state.board = SwarmBoard::default();
     state.session = Some(Session::spawn(state.kind, cfg, task, ws));
@@ -330,8 +358,104 @@ fn stop(state: &mut State) {
         state.rows.push(Row::err("■", "cancelled"));
     }
     // Whatever was blocked is moot now; dropping unblocks those workers.
-    state.asks.clear();
+    clear_asks(state, "run cancelled");
     push_all(state);
+}
+
+/// Drop every pending ask — on both sides. The phone holds a clone of each confirm's reply
+/// sender, so dropping only ours would leave the worker blocked on the phone's copy.
+fn clear_asks(state: &mut State, why: &str) {
+    state.asks.clear();
+    if let Some(r) = &state.remote {
+        r.mirror.confirmer().deny_all(why);
+    }
+}
+
+/// Tell the phone which project is open, and the recent ones (read from the editor's own
+/// state file — the only record of them). Display only: switching from the phone needs a
+/// host request no plugin has yet.
+fn publish_projects(state: &State) {
+    let Some(r) = &state.remote else { return };
+    let show = |p: &std::path::Path| p.display().to_string();
+    let recents = sc_craft_ui::persist::load()
+        .recents
+        .iter()
+        .map(|p| show(p))
+        .collect();
+    r.mirror
+        .set_projects(state.workspace.as_deref().map(show), recents);
+}
+
+fn start_remote(state: &mut State, port: u16) {
+    match Remote::start(port) {
+        Ok(r) => {
+            let line = format!("Remote: {}", r.url);
+            send(&PluginMessage::Log {
+                message: line.clone(),
+            });
+            state.remote_line = Some(line);
+            state.remote = Some(r);
+            publish_projects(state);
+        }
+        // Loud on purpose: the desktop version dropped this error, so a phone that could
+        // not connect had nothing on the PC to say why.
+        Err(why) => {
+            send(&PluginMessage::Log {
+                message: why.clone(),
+            });
+            send(&PluginMessage::Notify {
+                level: NotifyLevel::Warning,
+                message: why.clone(),
+            });
+            state.remote_line = Some(why);
+        }
+    }
+}
+
+/// Apply what the phone sent, and drop local asks the phone has already answered.
+fn pump_remote(state: &mut State) {
+    let Some(r) = &state.remote else { return };
+    let cmds = r.mirror.drain_inbound();
+
+    let mut changed = false;
+    for slot in &mut state.asks {
+        let settled = matches!(slot, Some(Ask { remote: Some(id), .. }) if !r.mirror.confirmer().is_pending(*id));
+        if !settled {
+            continue;
+        }
+        if let Some(ask) = slot.take() {
+            if let AskKind::Confirm { command, .. } = ask.kind {
+                state
+                    .rows
+                    .push(Row::ok("📱", format!("answered from phone  {command}")));
+            }
+            changed = true;
+        }
+    }
+
+    for cmd in cmds {
+        match cmd {
+            InboundCmd::Chat(text) => {
+                if state.session.is_some() {
+                    // The POST already said ok; this is the only way the phone hears no.
+                    if let Some(r) = &state.remote {
+                        r.note("busy — a run is in progress; stop it first");
+                    }
+                } else {
+                    start(state, text.trim().to_string());
+                }
+            }
+            InboundCmd::Cancel => stop(state),
+            InboundCmd::Open(_) => {
+                if let Some(r) = &state.remote {
+                    r.note("switching projects from the phone isn't supported yet");
+                }
+            }
+        }
+    }
+    if changed {
+        push_all(state);
+    }
 }
 
 /// Take whatever the run has produced, and whatever it is blocked on.
@@ -347,6 +471,9 @@ fn drain(state: &mut State) {
 
     let mut ended = false;
     for ev in events {
+        if let Some(r) = &state.remote {
+            r.tee(&ev);
+        }
         match ev {
             UiEvent::Agent(e) => state.rows.extend(agent_rows(&e)),
             UiEvent::Swarm(e) => {
@@ -388,11 +515,21 @@ fn drain(state: &mut State) {
                 command,
                 default_reason,
                 reply,
-            } => AskKind::Confirm {
-                command,
-                reason: default_reason,
-                reply,
-            },
+            } => {
+                let remote = state.remote.as_ref().map(|r| {
+                    r.mirror
+                        .register_confirm(&command, &default_reason, reply.clone())
+                });
+                state.asks.push(Some(Ask {
+                    kind: AskKind::Confirm {
+                        command,
+                        reason: default_reason,
+                        reply,
+                    },
+                    remote,
+                }));
+                continue;
+            }
             Pending::Gate {
                 phase,
                 content,
@@ -403,7 +540,7 @@ fn drain(state: &mut State) {
                 reply,
             },
         };
-        state.asks.push(Some(Ask { kind }));
+        state.asks.push(Some(Ask { kind, remote: None }));
     }
 
     if ended {
@@ -427,6 +564,7 @@ fn push_run(state: &State) {
             state.session.is_some(),
             state.workspace.is_some(),
             kind_label(state.kind),
+            state.remote_line.as_deref(),
         ),
         // A streaming feed that does not follow its own tail is unusable.
         scroll: Some(sc_plugin_proto::Scroll::Bottom),
@@ -605,6 +743,8 @@ mod tests {
             asks: Vec::new(),
             plan: Plan::default(),
             board: SwarmBoard::default(),
+            remote: None,
+            remote_line: None,
         }
     }
 
@@ -672,5 +812,112 @@ mod tests {
             state.session.is_none(),
             "a terminal UiEvent drained on a timeout must end the session"
         );
+    }
+
+    /// A mirror with no socket and no Tailscale lookup: the tests drive it through
+    /// `inject` and the confirmer, the same seams the HTTP routes use.
+    fn with_remote(mut state: State) -> State {
+        state.remote = Some(Remote {
+            mirror: sc_web::RemoteMirror::new(),
+            url: String::new(),
+        });
+        state
+    }
+
+    fn running_with_a_confirm() -> (
+        State,
+        mpsc::Receiver<Confirmation>,
+        Sender<Pending>,
+        Sender<UiEvent>,
+    ) {
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let (pending_tx, pending_rx) = mpsc::channel();
+        let mut state = with_remote(empty_state(Session::from_channels(ev_rx, pending_rx)));
+        let (reply_tx, reply_rx) = mpsc::channel();
+        pending_tx
+            .send(Pending::Confirm {
+                command: "cargo test".to_string(),
+                default_reason: "shell blocked".to_string(),
+                reply: reply_tx,
+            })
+            .unwrap();
+        drain(&mut state);
+        (state, reply_rx, pending_tx, ev_tx)
+    }
+
+    fn remote_id(state: &State) -> u64 {
+        state.asks[0]
+            .as_ref()
+            .and_then(|a| a.remote)
+            .expect("the confirm was registered with the mirror")
+    }
+
+    /// A phone approval reaches the blocked worker, and the desktop's copy of the prompt goes
+    /// away on the next tick instead of staying clickable.
+    #[test]
+    fn a_phone_approval_unblocks_the_worker_and_clears_the_local_ask() {
+        let (mut state, reply_rx, _p, _e) = running_with_a_confirm();
+        let id = remote_id(&state);
+
+        let confirmer = state.remote.as_ref().unwrap().mirror.confirmer().clone();
+        assert!(confirmer.resolve(id, Confirmation::AllowOnce));
+        assert_eq!(reply_rx.try_recv().unwrap(), Confirmation::AllowOnce);
+
+        pump_remote(&mut state);
+        assert!(
+            state.asks.iter().all(Option::is_none),
+            "the answered ask must leave the panel"
+        );
+    }
+
+    /// The other direction: answering on the desktop settles the phone's copy, so a late
+    /// phone tap cannot answer the same command again.
+    #[test]
+    fn a_local_answer_settles_the_phone_copy() {
+        let (mut state, reply_rx, _p, _e) = running_with_a_confirm();
+        let id = remote_id(&state);
+
+        answer(&mut state, &["0".to_string(), "allow-once".to_string()]);
+        assert_eq!(reply_rx.try_recv().unwrap(), Confirmation::AllowOnce);
+        let confirmer = state.remote.as_ref().unwrap().mirror.confirmer();
+        assert!(!confirmer.is_pending(id));
+        assert!(!confirmer.resolve(id, Confirmation::Deny("late".into())));
+    }
+
+    /// A phone message while a run is live must not start a second one.
+    #[test]
+    fn a_phone_message_while_busy_starts_nothing() {
+        let (mut state, _reply_rx, _p, _e) = running_with_a_confirm();
+        let rows_before = state.rows.len();
+        state
+            .remote
+            .as_ref()
+            .unwrap()
+            .mirror
+            .inject(InboundCmd::Chat("another task".into()));
+        pump_remote(&mut state);
+        assert!(
+            state.session.is_some(),
+            "the original run is still the one in flight"
+        );
+        assert_eq!(state.rows.len(), rows_before, "no new task row");
+        assert!(state.asks[0].is_some(), "the pending ask is untouched");
+    }
+
+    /// Phone stop cancels the run and unblocks the worker — through the phone's copy of the
+    /// reply sender too, which dropping our own would not reach.
+    #[test]
+    fn a_phone_cancel_stops_the_run_and_denies_the_worker() {
+        let (mut state, reply_rx, _p, _e) = running_with_a_confirm();
+        state
+            .remote
+            .as_ref()
+            .unwrap()
+            .mirror
+            .inject(InboundCmd::Cancel);
+        pump_remote(&mut state);
+        assert!(state.session.is_none());
+        assert!(state.asks.is_empty());
+        assert!(matches!(reply_rx.try_recv(), Ok(Confirmation::Deny(_))));
     }
 }

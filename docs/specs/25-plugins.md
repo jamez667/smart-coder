@@ -443,7 +443,14 @@ get version checking and undo integration it does not have today.
 
 **The remote mirror gets better.** It binds a port and tees events to a phone; it
 never touched the editor. Moving it out means the editor stops ticking at 50ms
-whenever a mirror is live.
+whenever a mirror is live. *Built:* it lives in the agent plugin
+<!--@ crates/sc-plugin-agent/src/remote.rs -->, under two rules a plugin imposes.
+It never writes to stdout — that is the protocol stream, so its URL goes out as a
+`Log`, and the Agent panel pins it. And a taken port is an error shown in the
+panel and as a notification, after a two-second retry for a restart race; it never
+moves to another port, because `tailscale serve` forwards to this one. A confirm
+is answerable from either side, and whichever answers first settles the other.
+Workflow gates are desktop-only, as they always were.
 
 Two losses, named here rather than discovered later. `iced` widget state cannot
 cross a process boundary, so the per-turn `text_editor` widgets that make chat

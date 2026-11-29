@@ -71,9 +71,10 @@ server, asks whether there is work, drafts locally, and pushes the result back.
 This inverts an earlier design in which the surface bound loopback and exposure
 was delegated to `tailscale serve`, and the inversion is a strict improvement.
 That design leaned on two things the code did not actually provide:
-`serve_mirror` binds **whatever address its caller passes**
-<!--@ crates/sc-web/src/mirror_server.rs -->, so loopback was a convention of the
-desktop's call site rather than a property; and a loopback surface **cannot
+the mirror server bound **whatever address its caller passed**, so loopback was
+a convention of the desktop's call site rather than a property (it is a property
+now: `start_mirror` binds `127.0.0.1` itself
+<!--@ crates/sc-web/src/mirror_server.rs -->); and a loopback surface **cannot
 distinguish `tailscale serve` from `tailscale funnel`**, the latter publishing to
 the open internet with both arriving as loopback traffic. A funnelled surface
 with an approve route was the worst case that design admitted.
@@ -85,8 +86,9 @@ daemon is unreachable by construction. It also works from a coffee shop or behin
 corporate NAT, needing no inbound firewall hole and no stable address.
 
 > **Tailscale belongs to the Android agent connection only.** That is the phone
-> attaching to a *live desktop session* — the remote mirror
-> <!--@ crates/sc-web/src/mirror_server.rs -->, which dies with the GUI. It is not
+> attaching to a *live desktop session* — the remote mirror, served from the agent
+> plugin <!--@ crates/sc-plugin-agent/src/remote.rs -->, which dies with the editor
+> because the host kills its plugins. It is not
 > part of this surface, the daemon, or the hosted API, none of which should grow a
 > `tailscale serve` hint, a funnel guard, or a MagicDNS lookup.
 
@@ -94,11 +96,11 @@ The mirror is still worth contrasting, because the two are easily conflated:
 
 | | Remote mirror (built) | This surface |
 | --- | --- | --- |
-| Attaches to | A live `sc-win` session | A hosted queue |
+| Attaches to | A live agent-plugin session | A hosted queue |
 | Reached over | Tailscale, phone → PC | Ordinary HTTPS to a server |
 | Direction | Phone dials the PC | The PC dials the server |
 | Survives the GUI closing | No | Yes |
-| Can *start* work | No — injects chat into a running loop | Yes — files a request |
+| Can *start* work | Yes, if idle — a phone message with no run in progress starts one | Yes — files a request |
 | Owner of the run | The desktop process | `sc-daemon` ([19](19-queue-and-runner.md)) |
 
 ## Authentication

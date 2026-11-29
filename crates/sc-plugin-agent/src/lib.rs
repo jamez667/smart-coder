@@ -36,6 +36,7 @@ pub mod follow;
 pub mod linecomment;
 pub mod plan;
 pub mod proc;
+pub mod remote;
 pub mod sendback;
 pub mod session;
 pub mod ui;

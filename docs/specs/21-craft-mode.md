@@ -245,9 +245,10 @@ In Craft mode, for the entire lifetime of the process:
 - No health probe is scheduled. The `HealthTick` subscription is not merely
   ignored — it is not subscribed.
 - No `ChatSession` or `Session` worker thread is spawned.
-- The remote mirror (`SC_REMOTE`) **refuses to start**, and says why. A phone
-  attaching to a Craft-mode desktop is a model surface arriving through a side
-  door.
+- The remote mirror (`SC_REMOTE`) does not start: it lives in the agent plugin
+  now (spec 25), so a desktop without that plugin has no mirror to start. A phone
+  attaching to a Craft-mode desktop would be a model surface arriving through a
+  side door.
 - The compliance engine runs with `ComplyModel::None`, and the picker offers no
   other value. The deterministic control scan is unaffected — it never used a
   model ([13](13-compliance-evidence.md)).
@@ -643,7 +644,7 @@ surfaces below are absent in Craft mode, all of them Assistant-only today:
 | Build and Verification bottom tabs | `app/view_panels.rs` |
 | Line-comment → triage → auto-fix | `app/view_panels.rs`, `app/logic_a.rs` |
 | Compliance model picker (forced to `None`) | `app/view_comply.rs` |
-| Remote mirror | `app/mod.rs` |
+| Remote mirror | the agent plugin (`sc-plugin-agent/src/remote.rs`) |
 
 Everything else — file tree, git panel and diff engine, terminal and its sandbox,
 code review view, minimap, tabs, menu bar, recents, settings shell, splits — is
