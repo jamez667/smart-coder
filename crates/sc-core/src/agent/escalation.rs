@@ -393,8 +393,16 @@ pub(super) fn stopped(
 /// in one unambiguous line, that re-running the check cannot tell it anything new and `finish`
 /// is the move. The harness still does NOT finish for it — the model's own `finish` remains
 /// the deliberate act, and `gate_finish` still runs the suite before honouring it.
-pub(super) fn done_steer(registry: &ToolRegistry) -> String {
+pub(super) fn done_steer(registry: &ToolRegistry, check_done: bool) -> String {
     let finish = mention(registry, &["finish"]).unwrap_or("finish");
+    // A run that started green learns nothing about the TASK from a green check, so it must
+    // not be told it is done — only that nothing is broken. Telling it "YOU ARE DONE" is what
+    // let a region rename finish a request for motion. The done-check judges at `finish`.
+    if check_done {
+        return format!(
+            "The verification above is GREEN — that means nothing is broken, NOT that the task              is done. Running it again will return the same. If your edits now make the program              do what the task asks, call `{finish}` with a one-line `summary`. If they do not              yet, keep editing toward the task."
+        );
+    }
     format!(
         "THE WORK IS VERIFIED AND YOU ARE DONE. You changed the workspace this run and the \
          verification above is GREEN. Running the check again will return exactly this — it \

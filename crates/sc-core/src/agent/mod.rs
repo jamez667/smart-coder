@@ -587,6 +587,8 @@ pub fn run_agent_observed(
     // on the very first `run_verification` of a run where nothing has happened yet, and tell a
     // model that has done no work at all to call `finish`.
     let mut made_a_change = false;
+    // Finishes the done-check has refused so far — bounded by `DONE_CHECK_LIMIT`.
+    let mut done_refusals = 0usize;
     // Is the last recorded verification still a valid answer? See [`VerifyFreshness`] for the
     // measurement that motivated it (five ~6s verifications in a 117s run, several redundant).
     // Constructed dirty; the run-start baseline above is the first thing to clean it, and it
@@ -1358,12 +1360,29 @@ pub fn run_agent_observed(
                             // the fourth.
                             let fresh_green = verify_fresh
                                 .reusable_green(runlog.lock().last_verification_green());
-                            match gate_finish(
+                            let mut gate = gate_finish(
                                 &cfg.sandbox,
                                 &cfg.verify_command,
                                 workspace,
                                 fresh_green,
-                            ) {
+                            );
+                            // Green can't vouch for the task when it was green before the
+                            // run touched anything: ask whether the change does what was asked.
+                            if matches!(gate, FinishGate::Allow(_))
+                                && cfg.check_done
+                                && (green_at_start || cfg.verify_command.is_none())
+                                && done_refusals < done_check::DONE_CHECK_LIMIT
+                            {
+                                if let Some(why) = done_check::refusal(
+                                    advisor.unwrap_or(backend),
+                                    instruction,
+                                    &journal,
+                                ) {
+                                    done_refusals += 1;
+                                    gate = FinishGate::NotDone(why);
+                                }
+                            }
+                            match gate {
                                 FinishGate::Allow(verified) => {
                                     if let Some(v) = verified {
                                         sink.record(&AgentEvent::Verification {
@@ -1400,6 +1419,20 @@ pub fn run_agent_observed(
                                         full: o.clone(),
                                     });
                                     // Tests red — a failed attempt on the active step.
+                                    if plan.record_attempt() > cfg.step_retry_budget {
+                                        plan.fail_active();
+                                    }
+                                    (o, action, false, tool, arg)
+                                }
+                                FinishGate::NotDone(why) => {
+                                    sink.record(&AgentEvent::Advice {
+                                        trigger: "finish check".to_string(),
+                                        advice: why.clone(),
+                                    });
+                                    let o = format!(
+                                        "finish refused — the build passes, but the change does                                          not do the task yet: {why}
+Keep working on the task,                                          then call finish again."
+                                    );
                                     if plan.record_attempt() > cfg.step_retry_budget {
                                         plan.fail_active();
                                     }
@@ -1523,7 +1556,7 @@ pub fn run_agent_observed(
                                 && !looks_like_failure(&o)
                             {
                                 if made_a_change || !journal.is_empty() {
-                                    let steer = escalation::done_steer(registry);
+                                    let steer = escalation::done_steer(registry, cfg.check_done);
                                     report_if_unoffered(&steer, registry, step, sink);
                                     format!("{o}\n{steer}")
                                 } else {
@@ -2047,7 +2080,7 @@ pub fn run_agent_observed(
                     // which a model that HAS applied every part reads as an instruction to
                     // check again. See `done_steer`.
                     recent_failure_sigs.clear();
-                    let steer = escalation::done_steer(registry);
+                    let steer = escalation::done_steer(registry, cfg.check_done);
                     report_if_unoffered(&steer, registry, step, sink);
                     recent.push_observation(&truncate_observation(
                         &format!(
@@ -2176,6 +2209,7 @@ pub fn run_agent_observed(
 mod assemble;
 mod config;
 mod dispatch;
+mod done_check;
 mod escalation;
 mod prompt;
 mod stable;

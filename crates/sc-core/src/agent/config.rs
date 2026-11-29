@@ -112,6 +112,11 @@ pub struct AgentConfig {
     /// can show the reply — including a file edit being written — appear live, word by word.
     /// Off by default (the blocking `generate` path); the GUI's iterate/fix runs turn it on.
     pub stream: bool,
+    /// Ask a judge at `finish` whether the change does what was asked, when the verification
+    /// can't say (the run started green, or there is no verify command). A NOT DONE refuses
+    /// the finish, at most `DONE_CHECK_LIMIT` times. Off by default; edit runs turn it on
+    /// (`sc_iterate::apply_iterate_overrides`). See `agent/done_check.rs`.
+    pub check_done: bool,
     /// Cooperative cancellation: when set and flipped to `true`, the loop stops at the next
     /// turn boundary with `StopReason::Cancelled` (it can't interrupt an in-flight model call,
     /// but won't start another). The GUI's Cancel button flips this. `Arc` keeps
@@ -255,6 +260,7 @@ impl Default for AgentConfig {
             sandbox: sc_verify::Sandbox::default(),
             diagnose: false,
             stream: false,
+            check_done: false,
             cancel: None,
             // Unset: interactive work keeps the backend's own sampling, and a default
             // seed would make every session repeat one draw.

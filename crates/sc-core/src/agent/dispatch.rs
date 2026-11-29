@@ -100,6 +100,8 @@ pub(super) enum FinishGate {
     Allow(Option<bool>),
     /// Finish is refused with an observation the model must react to.
     Refuse(String),
+    /// The suite is green but the done-check judged the task unfinished (`done_check.rs`).
+    NotDone(String),
 }
 
 /// Run the configured verification before honoring `finish` (spec 11). With no

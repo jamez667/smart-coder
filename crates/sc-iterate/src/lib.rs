@@ -42,9 +42,9 @@ pub fn iterate_instruction(task: &str, workspace: &Path) -> String {
         "You are editing an EXISTING project in place. Make this change:\n\n{task}\n\n\
          Work by reading the files that are relevant to the change, then editing them with \
          edit_file (or write_file for a new file). Do NOT recreate the project from scratch \
-         and do NOT rewrite unrelated files. When you believe the change is complete, use \
-         run_verification to confirm it still compiles/passes; keep editing until it is \
-         green, then finish.{overview_block}"
+         and do NOT rewrite unrelated files. Use run_verification to confirm it still \
+         compiles/passes and keep it green — but green only means nothing is broken, not \
+         that the change is made. Finish when the program does what was asked.{overview_block}"
     )
 }
 
@@ -67,6 +67,9 @@ pub fn apply_iterate_overrides(
     // gives room to finish a multi-site change without inviting unbounded thrash.
     cfg.max_steps = cfg.max_steps.max(70);
     cfg.stream = true;
+    // The project usually builds before the edit starts, so a green check can't say the
+    // change is made: ask at `finish` (sc-core `done_check`).
+    cfg.check_done = true;
 }
 
 /// The set of files with uncommitted changes in `workspace` (workspace-relative,

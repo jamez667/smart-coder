@@ -44,6 +44,12 @@ impl Journal {
         Self::default()
     }
 
+    /// A journal of records already taken — for a caller that reads a journal (and its
+    /// tests), not one that writes files.
+    pub fn from_records(records: Vec<EditRecord>) -> Self {
+        Self { records }
+    }
+
     /// Record a mutation by snapshotting `path` against `before`. Call this with
     /// the pre-mutation content captured *before* the tool ran, after the tool
     /// has run, so `after` is read fresh from disk.

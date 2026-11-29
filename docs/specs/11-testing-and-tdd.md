@@ -127,6 +127,17 @@ prevented. The harness defends the integrity of the signal:
   unreferenced new file, `cargo check` passed (an unreferenced file changes
   nothing), and the loop reported `finished: true, verified: true` with a third of
   the job done.
+- **…and so must `finish`, where green can't vouch** — an *edit run*
+  (`check_done`) that started green, or has no verify command, has its `finish`
+  judged <!--@ crates/sc-core/src/agent/done_check.rs -->: nothing changed is
+  refused outright; otherwise the advisor (else the coder, in a fresh context) is
+  shown the task and the net diff and asked whether the program now *behaves* as
+  asked. Only an explicit NOT DONE refuses, and its reason goes back to the model;
+  an error or anything else lets the finish through, and after two refusals the
+  finish is honoured regardless. The judge refuses a finish and nothing more — it
+  never writes. A green check on such a run is reported as "nothing is broken",
+  never "you are done". Measured: asked to make a touch *jiggle*, a run renamed a
+  region string, saw `cargo check` pass and finished as "done — verify green".
 - **Coverage as a guard, not a goal** — a configurable coverage floor for changed
   code catches "implemented but untested" paths; it is a backstop, not the
   target (coverage is gamed easily; behavior tests are the point).

@@ -1,0 +1,223 @@
+//! The done-check at `finish`, for a run whose verification cannot vouch for the task.
+//!
+//! On a project that was green before the run started, a green suite proves the code still
+//! builds — nothing about the change. An edit run asked to make a touch *jiggle* renamed a
+//! region string, saw the build pass and called `finish`; the harness reported it done
+//! (memosy.ai-vr, 2026-11-29). So when verify can't tell done from not done, `finish` asks
+//! a judge one question in a fresh context: does this change do what was asked?
+//!
+//! The judge only ever *refuses a finish*; it writes nothing. A judge that errors, or says
+//! anything but NOT DONE, lets the finish through — and after [`DONE_CHECK_LIMIT`]
+//! refusals the finish is honoured regardless, so a judge that always says no cannot hold
+//! a run hostage.
+
+use sc_model::{GenerateRequest, Message, ModelBackend};
+use sc_tools::Journal;
+
+/// Refusals per run before `finish` is honoured anyway.
+pub(super) const DONE_CHECK_LIMIT: usize = 2;
+
+/// Context lines kept around each file's changed span.
+const CONTEXT: usize = 2;
+/// Lines of diff shown per file, and in total — the judge needs the shape, not every line.
+const PER_FILE: usize = 120;
+const TOTAL: usize = 400;
+
+/// What the judge concluded.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Verdict {
+    Done,
+    /// Not done, and what is missing.
+    NotDone(String),
+}
+
+/// The run's net change, file by file: each path's first `before` against its last `after`,
+/// as one `-`/`+` span between the first and last differing line.
+pub(super) fn net_changes(journal: &Journal) -> String {
+    let mut order: Vec<&str> = Vec::new();
+    let mut net: Vec<(Option<&str>, Option<&str>)> = Vec::new();
+    for r in journal.records() {
+        match order.iter().position(|p| *p == r.path) {
+            Some(i) => net[i].1 = r.after.as_deref(),
+            None => {
+                order.push(&r.path);
+                net.push((r.before.as_deref(), r.after.as_deref()));
+            }
+        }
+    }
+    let mut out = String::new();
+    let mut budget = TOTAL;
+    for (path, (before, after)) in order.iter().zip(net) {
+        if before == after {
+            continue;
+        }
+        let head = match (before, after) {
+            (None, _) => format!("=== {path} (new file)\n"),
+            (_, None) => format!("=== {path} (deleted)\n"),
+            _ => format!("=== {path}\n"),
+        };
+        out.push_str(&head);
+        let lines = span(before.unwrap_or(""), after.unwrap_or(""));
+        let take = lines.len().min(PER_FILE).min(budget);
+        for l in &lines[..take] {
+            out.push_str(l);
+            out.push('\n');
+        }
+        if take < lines.len() {
+            out.push_str(&format!("… {} more line(s)\n", lines.len() - take));
+        }
+        budget -= take;
+        if budget == 0 {
+            break;
+        }
+    }
+    out
+}
+
+/// The differing span of `a` → `b` with [`CONTEXT`] lines either side.
+fn span(a: &str, b: &str) -> Vec<String> {
+    let a: Vec<&str> = a.lines().collect();
+    let b: Vec<&str> = b.lines().collect();
+    let pre = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let max_suf = a.len().min(b.len()) - pre;
+    let suf = a
+        .iter()
+        .rev()
+        .zip(b.iter().rev())
+        .take(max_suf)
+        .take_while(|(x, y)| x == y)
+        .count();
+    let start = pre.saturating_sub(CONTEXT);
+    let mut out: Vec<String> = a[start..pre].iter().map(|l| format!("  {l}")).collect();
+    out.extend(a[pre..a.len() - suf].iter().map(|l| format!("- {l}")));
+    out.extend(b[pre..b.len() - suf].iter().map(|l| format!("+ {l}")));
+    let tail = b.len() - suf;
+    out.extend(
+        b[tail..(tail + CONTEXT).min(b.len())]
+            .iter()
+            .map(|l| format!("  {l}")),
+    );
+    out
+}
+
+/// Read the judge's reply. Only an explicit NOT DONE refuses; anything else — DONE, waffle,
+/// an empty reply — lets the finish through. A judge must earn a refusal, never a pass.
+pub(super) fn parse_verdict(reply: &str) -> Verdict {
+    let upper = reply.to_ascii_uppercase();
+    let Some(at) = upper.rfind("NOT DONE") else {
+        return Verdict::Done;
+    };
+    let why = reply[at + "NOT DONE".len()..]
+        .trim_start_matches([':', '-', '—', ' ', '.'])
+        .trim();
+    let why = if why.is_empty() {
+        "the judge said it is not done, without saying why"
+    } else {
+        why
+    };
+    Verdict::NotDone(why.to_string())
+}
+
+/// Why `finish` should be refused, if it should: nothing changed at all, or the judge said
+/// NOT DONE. `None` lets the finish through.
+pub(super) fn refusal(
+    judge_backend: &dyn ModelBackend,
+    task: &str,
+    journal: &Journal,
+) -> Option<String> {
+    let changes = net_changes(journal);
+    if changes.is_empty() {
+        return Some("you have not changed anything yet.".to_string());
+    }
+    match judge(judge_backend, task, &changes)? {
+        Verdict::Done => None,
+        Verdict::NotDone(why) => Some(why),
+    }
+}
+
+/// Ask `judge`, in a fresh context, whether `changes` accomplish `task`. `None` when the
+/// judge errored or said nothing — the caller lets the finish through.
+pub(super) fn judge(judge: &dyn ModelBackend, task: &str, changes: &str) -> Option<Verdict> {
+    let system = "You check whether a code change does what was asked. You see the task and \
+        the change. Building and passing tests is already confirmed — that is NOT the question. \
+        The question is whether the program now BEHAVES as the task asks, as someone using it \
+        would see. Renaming, comments, or groundwork that does not produce the asked-for \
+        behaviour is NOT DONE. End your reply with exactly one line: DONE, or NOT DONE: <one \
+        sentence saying what is still missing>."
+        .to_string();
+    let user = format!("Task:\n{task}\n\nThe change:\n{changes}\n\nVerdict:");
+    let mut req = GenerateRequest::new(vec![Message::system(system), Message::user(user)]);
+    // Room to reason first, as with the advisor: a thinking model spends tokens before it
+    // answers, and a starved budget comes back empty.
+    req.max_tokens = 1200;
+    req.temperature = 0.0;
+    let reply = judge.generate(&req).ok()?;
+    let text = reply.content.trim();
+    (!text.is_empty()).then(|| parse_verdict(text))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use sc_tools::EditRecord;
+
+    fn journal(records: Vec<(&str, Option<&str>, Option<&str>)>) -> Journal {
+        Journal::from_records(
+            records
+                .into_iter()
+                .map(|(p, b, a)| EditRecord {
+                    path: p.into(),
+                    before: b.map(Into::into),
+                    after: a.map(Into::into),
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn only_an_explicit_not_done_refuses() {
+        assert_eq!(parse_verdict("Looks right.\nDONE"), Verdict::Done);
+        assert_eq!(parse_verdict("hmm"), Verdict::Done);
+        assert_eq!(
+            parse_verdict("It only renames a region.\nNOT DONE: nothing moves when touched."),
+            Verdict::NotDone("nothing moves when touched.".into())
+        );
+        assert!(matches!(parse_verdict("not done"), Verdict::NotDone(_)));
+    }
+
+    #[test]
+    fn a_file_edited_twice_shows_once_as_its_net_change() {
+        let j = journal(vec![
+            (
+                "a.rs",
+                Some("1\n2\n3\n4\n5\n6\n"),
+                Some("1\n2\n3\nX\n5\n6\n"),
+            ),
+            (
+                "a.rs",
+                Some("1\n2\n3\nX\n5\n6\n"),
+                Some("1\n2\n3\nY\n5\n6\n"),
+            ),
+        ]);
+        let d = net_changes(&j);
+        assert_eq!(d.matches("=== a.rs").count(), 1, "{d}");
+        assert!(d.contains("- 4\n+ Y\n"), "{d}");
+        assert!(
+            !d.contains("X"),
+            "the intermediate state is not the change: {d}"
+        );
+        assert!(d.contains("  2\n  3\n") && d.contains("  5\n  6\n"), "{d}");
+    }
+
+    #[test]
+    fn a_new_file_is_all_additions_and_a_reverted_one_is_nothing() {
+        let j = journal(vec![
+            ("new.rs", None, Some("fn a() {}\n")),
+            ("same.rs", Some("x\n"), Some("y\n")),
+            ("same.rs", Some("y\n"), Some("x\n")),
+        ]);
+        let d = net_changes(&j);
+        assert!(d.contains("=== new.rs (new file)\n+ fn a() {}\n"), "{d}");
+        assert!(!d.contains("same.rs"), "{d}");
+    }
+}
