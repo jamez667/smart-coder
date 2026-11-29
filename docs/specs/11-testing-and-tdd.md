@@ -131,8 +131,10 @@ prevented. The harness defends the integrity of the signal:
   (`check_done`) that started green, or has no verify command, has its `finish`
   judged <!--@ crates/sc-core/src/agent/done_check.rs -->: nothing changed is
   refused outright; otherwise the advisor (else the coder, in a fresh context) is
-  shown the task and the net diff and asked whether the program now *behaves* as
-  asked. Only an explicit NOT DONE refuses, and its reason goes back to the model;
+  shown the task, the net diff and each changed file whole, and asked whether the
+  program now *behaves* as asked — judged by what the code does, not by its
+  comments or names. (Shown the diff alone, a judge passed a "chest" region added
+  under a `// Jiggle` comment; shown the file, it saw nothing moved.) Only an explicit NOT DONE refuses, and its reason goes back to the model;
   an error or anything else lets the finish through, and after two refusals the
   finish is honoured regardless. The judge refuses a finish and nothing more — it
   never writes. A green check on such a run is reported as "nothing is broken",
