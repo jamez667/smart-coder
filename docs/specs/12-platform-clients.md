@@ -56,7 +56,10 @@ The phone client (`android/`, app id `com.smartcoder.remote`, `minSdk = 26`) run
 in **two modes**, and they share nothing but the app shell:
 
 - **Remote mirror.** Attaches to a *live* desktop agent session over Tailscale
-  — activity feed, approve/deny, stop, and a message box that starts a run. The
+  — activity feed, approve/deny, stop, and a message box. A message is classified
+  first (one call to the planner model): chat and questions are answered, a
+  question with a project open by reading the code, and a change request comes
+  back as a card to approve. Only that approve starts an edit run. The
   phone is a view onto a run happening on the desktop; no agent runs here.
   Served by `sc-web` from inside the **agent plugin's** process (spec 25), which
   starts it when `SC_REMOTE` is set or config.json has `"remote": true`; gated by

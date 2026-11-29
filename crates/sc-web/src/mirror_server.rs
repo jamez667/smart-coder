@@ -88,6 +88,11 @@ impl RemoteMirror {
         self.hub.push(event);
     }
 
+    /// What a client polling `/events?from=` would get: the events, the next cursor, done.
+    pub fn since(&self, from: usize) -> (Vec<sc_core::AgentEvent>, usize, bool) {
+        self.hub.since(from)
+    }
+
     /// Register a pending confirm the desktop is showing on its gate bar, so a remote
     /// client can approve/deny it. The desktop passes the `Sender<Confirmation>` it
     /// already holds; the returned `id` correlates the later `/approve`/`/deny`. This

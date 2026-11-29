@@ -130,11 +130,18 @@ impl ChatSession {
     /// read-only agent loop so the model can read its way to an answer. `None` (no project
     /// open) keeps the old prose-only behaviour, which is all that is possible without a
     /// tree to read.
+    ///
+    /// `offer_edits` is for a surface that can approve but not comment on code lines — the
+    /// phone. A message classified as wanting a change then arrives as a
+    /// [`ChatEvent::ProposedFix`] (an offer the user must accept) instead of prose about how
+    /// to ask for one. Nothing here ever edits: the classifier can guess wrong, so a guess
+    /// must land on a question to the user, never on a write.
     pub fn spawn_planning(
         cfg: UiConfig,
         convo: Conversation,
         think: bool,
         workspace: Option<std::path::PathBuf>,
+        offer_edits: bool,
     ) -> Self {
         let (tx, rx) = std::sync::mpsc::channel();
         let cancel = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -144,27 +151,49 @@ impl ChatSession {
                 let _ = tx.send(ChatEvent::Failed(NO_MODEL.to_string()));
                 return;
             };
-            // 1) Classify. On any failure, fall back to Question (prose-only — the safe default).
-            let intent = match backend.generate(&convo.classify_request()) {
+            // 1) Classify, on the planner model when one is routed (it falls back to the
+            // coder). On any failure, fall back to Question (prose-only — the safe default).
+            let classifier = cfg.orchestrator();
+            let classifier: &dyn ModelBackend = match &classifier {
+                Some(c) => c,
+                None => &backend,
+            };
+            let intent = match classifier.generate(&convo.classify_request()) {
                 Ok(resp) => ChatIntent::parse(&resp.content),
                 Err(_) => ChatIntent::Question,
             };
-            // 1b) A QUESTION about the code is answered by READING the code.
-            //
-            // Everything below this branch is a single completion with no tools: the model
-            // sees the README, the TODO and whichever file happens to be open, and nothing
-            // else. Asked why a star trail was thin before it was thick, it said "I can't
-            // see the jump screen rendering code", guessed, and asked to be pointed at the
-            // file — the only move it had. With a workspace it now searches and reads.
-            if intent == ChatIntent::Question {
-                if let Some(ws) = workspace {
-                    // `investigation_question`, not `last_user_message`: a follow-up
-                    // ("can you plan out that fix") is only answerable with what it
-                    // refers back to, and the anchor is one string rather than a
-                    // message list, so the referent has to travel inside it.
-                    investigate_into_chat(&cfg, &convo.investigation_question(), &ws, &tx);
+            match route(intent, offer_edits, workspace.is_some()) {
+                // 1b) A QUESTION about the code is answered by READING the code.
+                //
+                // Everything below this branch is a single completion with no tools: the
+                // model sees the README, the TODO and whichever file happens to be open, and
+                // nothing else. Asked why a star trail was thin before it was thick, it said
+                // "I can't see the jump screen rendering code", guessed, and asked to be
+                // pointed at the file — the only move it had. With a workspace it now
+                // searches and reads.
+                Route::Investigate => {
+                    if let Some(ws) = workspace {
+                        // `investigation_question`, not `last_user_message`: a follow-up
+                        // ("can you plan out that fix") is only answerable with what it
+                        // refers back to, and the anchor is one string rather than a
+                        // message list, so the referent has to travel inside it.
+                        investigate_into_chat(&cfg, &convo.investigation_question(), &ws, &tx);
+                    }
                     return;
                 }
+                Route::Offer => {
+                    let _ = tx.send(ChatEvent::Reply {
+                        text: "That's a change to the project — approve it to start an edit run."
+                            .to_string(),
+                        intent: Some(intent),
+                        truncated: false,
+                    });
+                    let _ = tx.send(ChatEvent::ProposedFix(
+                        convo.last_user_message().to_string(),
+                    ));
+                    return;
+                }
+                Route::Generate => {}
             }
             // 2) Generate the actual reply, tailored to the classified intent, streamed live.
             let req = convo.request(think, intent);
@@ -193,9 +222,47 @@ impl ChatSession {
         }
     }
 
+    /// A session whose events come from `events` rather than a model — for driving a
+    /// consumer in tests without dialling out. Cancel is a no-op flag nobody reads.
+    pub fn from_events(events: Receiver<ChatEvent>) -> Self {
+        Self {
+            events,
+            _handle: thread::spawn(|| {}),
+            cancel: Default::default(),
+        }
+    }
+
+    /// The worker has returned, so every event it will send is already queued.
+    pub fn is_finished(&self) -> bool {
+        self._handle.is_finished()
+    }
+
     /// Non-blocking drain of any events that have arrived since the last call.
     pub fn drain(&self) -> Vec<ChatEvent> {
         self.events.try_iter().collect()
+    }
+}
+
+/// What a planning turn does once its message is classified.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Route {
+    /// Read the code to answer — the read-only agent loop.
+    Investigate,
+    /// Offer an edit run and wait to be told yes. Never an edit by itself.
+    Offer,
+    /// One completion tailored to the intent.
+    Generate,
+}
+
+/// Pure, so the routing is testable without a backend.
+pub fn route(intent: ChatIntent, offer_edits: bool, has_workspace: bool) -> Route {
+    use ChatIntent::*;
+    match intent {
+        Question if has_workspace => Route::Investigate,
+        CodeChange | TodoEdit | ReadmeEdit | FeaturePlan | PlanFromTodo if offer_edits => {
+            Route::Offer
+        }
+        _ => Route::Generate,
     }
 }
 
@@ -203,6 +270,24 @@ impl ChatSession {
 mod tests {
     use super::*;
     use sc_model::Message;
+
+    /// The phone's safety property: with `offer_edits`, no intent routes to anything that
+    /// writes — every change becomes an offer, and chat stays chat.
+    #[test]
+    fn with_offer_edits_every_change_is_an_offer_and_chat_stays_chat() {
+        for i in ChatIntent::all() {
+            let r = route(i, true, true);
+            match i {
+                ChatIntent::Chat | ChatIntent::Command => assert_eq!(r, Route::Generate, "{i:?}"),
+                ChatIntent::Question => assert_eq!(r, Route::Investigate),
+                _ => assert_eq!(r, Route::Offer, "{i:?}"),
+            }
+        }
+        // Without it (the desktop chat), a change request is answered in prose as before.
+        assert_eq!(route(ChatIntent::CodeChange, false, true), Route::Generate);
+        // No project open: a question can only be answered in prose.
+        assert_eq!(route(ChatIntent::Question, true, false), Route::Generate);
+    }
 
     /// A spawned chat turn against an unreachable backend still yields a terminal event
     /// (Failed) rather than hanging — the UI always learns the turn ended. Mirrors the

@@ -55,7 +55,7 @@ impl ChatIntent {
     }
 
     /// Every intent, for building the classifier grammar / parsing its reply.
-    pub(super) fn all() -> [ChatIntent; 8] {
+    pub fn all() -> [ChatIntent; 8] {
         [
             ChatIntent::Chat,
             ChatIntent::Question,

@@ -100,7 +100,7 @@ The mirror is still worth contrasting, because the two are easily conflated:
 | Reached over | Tailscale, phone → PC | Ordinary HTTPS to a server |
 | Direction | Phone dials the PC | The PC dials the server |
 | Survives the GUI closing | No | Yes |
-| Can *start* work | Yes, if idle — a phone message with no run in progress starts one | Yes — files a request |
+| Can *start* work | Only on an approve — a message is classified first, and a change request arrives as a card | Yes — files a request |
 | Owner of the run | The desktop process | `sc-daemon` ([19](19-queue-and-runner.md)) |
 
 ## Authentication

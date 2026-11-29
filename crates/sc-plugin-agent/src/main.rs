@@ -40,7 +40,7 @@
 //! draining on every wake whether or not a line arrived.
 
 use std::io::BufRead;
-use std::sync::mpsc::{RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender, TryRecvError};
 use std::time::Duration;
 
 use sc_plugin_proto::manifest::{CommandDecl, Subscription};
@@ -51,6 +51,8 @@ use sc_plugin_proto::{
 
 use sc_core::Confirmation;
 use sc_plugin_agent::board::SwarmBoard;
+use sc_plugin_agent::chat::Conversation;
+use sc_plugin_agent::chat_session::{ChatEvent, ChatSession};
 use sc_plugin_agent::plan::Plan;
 use sc_plugin_agent::remote::Remote;
 use sc_plugin_agent::view::{agent_rows, swarm_rows, Row};
@@ -105,6 +107,23 @@ struct State {
     remote: Option<Remote>,
     /// What the run panel says about the mirror: its URL, or why it did not start.
     remote_line: Option<String>,
+    /// The phone's conversation. A phone message is classified before anything acts on it.
+    phone: PhoneChat,
+}
+
+/// A phone message never edits on its own: it is classified first, chat and questions are
+/// answered, and a change arrives back on the phone as an offer to approve. Typing "hi" once
+/// started an edit run that wrote `//! hi` into a source file.
+#[derive(Default)]
+struct PhoneChat {
+    /// History, seeded from the project's README and TODO on the first message.
+    convo: Option<Conversation>,
+    /// The turn being classified or answered.
+    turn: Option<ChatSession>,
+    /// The streamed reply so far, for the phone's live-typing line.
+    typed: String,
+    /// An edit run waiting for the phone's yes: the task, and the confirm's answer.
+    offer: Option<(String, Receiver<Confirmation>)>,
 }
 
 /// How often the main loop wakes to drain the live session when the host has sent nothing.
@@ -145,6 +164,7 @@ fn main() {
         board: SwarmBoard::default(),
         remote: None,
         remote_line: None,
+        phone: PhoneChat::default(),
     };
 
     while tick(&rx, &mut state) {}
@@ -171,6 +191,7 @@ fn tick(rx: &std::sync::mpsc::Receiver<String>, state: &mut State) -> bool {
     // Before `drain`, which returns early with no run in flight — and a phone has to be able
     // to start one.
     pump_remote(state);
+    pump_phone(state);
     drain(state);
     true
 }
@@ -215,6 +236,8 @@ fn handle(state: &mut State, msg: HostMessage) -> bool {
                     .push(Row::err("⚠", "cancelled — the project changed"));
             }
             clear_asks(state, "the project changed");
+            // The history was about the old project; the next message re-seeds it.
+            state.phone.convo = None;
             state.plan = Plan::default();
             state.board = SwarmBoard::default();
             push_all(state);
@@ -366,6 +389,12 @@ fn stop(state: &mut State) {
 /// sender, so dropping only ours would leave the worker blocked on the phone's copy.
 fn clear_asks(state: &mut State, why: &str) {
     state.asks.clear();
+    // The phone's turn and offer too. The offer goes BEFORE `deny_all`, so the deny that
+    // settles its card lands on a dropped receiver rather than reading as the user's no.
+    if let Some(turn) = state.phone.turn.take() {
+        turn.cancel();
+    }
+    state.phone.offer = None;
     if let Some(r) = &state.remote {
         r.mirror.confirmer().deny_all(why);
     }
@@ -435,16 +464,7 @@ fn pump_remote(state: &mut State) {
 
     for cmd in cmds {
         match cmd {
-            InboundCmd::Chat(text) => {
-                if state.session.is_some() {
-                    // The POST already said ok; this is the only way the phone hears no.
-                    if let Some(r) = &state.remote {
-                        r.note("busy — a run is in progress; stop it first");
-                    }
-                } else {
-                    start(state, text.trim().to_string());
-                }
-            }
+            InboundCmd::Chat(text) => phone_message(state, text.trim()),
             InboundCmd::Cancel => stop(state),
             InboundCmd::Open(_) => {
                 if let Some(r) = &state.remote {
@@ -455,6 +475,124 @@ fn pump_remote(state: &mut State) {
     }
     if changed {
         push_all(state);
+    }
+}
+
+/// A message typed on the phone: classify it (one model call) and answer, or offer an edit
+/// run. Never starts one — see [`PhoneChat`].
+fn phone_message(state: &mut State, text: &str) {
+    let Some(r) = &state.remote else { return };
+    if text.is_empty() {
+        return;
+    }
+    r.push_chat("you", text);
+    // The POST already said ok; a note is the only way the phone hears no.
+    if state.session.is_some() {
+        r.note("busy — a run is in progress; stop it first");
+        return;
+    }
+    if state.phone.turn.is_some() {
+        r.note("still answering the last message");
+        return;
+    }
+    if state.phone.offer.is_some() {
+        r.note("approve or deny the edit run first");
+        return;
+    }
+    let ws = state.workspace.clone();
+    let convo = state
+        .phone
+        .convo
+        .get_or_insert_with(|| seed_conversation(ws.as_deref()));
+    convo.user_turn(text);
+    let mut cfg = UiConfig::load();
+    cfg.resolve_stages();
+    state.phone.typed.clear();
+    state.phone.turn = Some(ChatSession::spawn_planning(
+        cfg,
+        convo.clone(),
+        false,
+        ws,
+        true,
+    ));
+}
+
+/// The project's own README and TODO, which the classifier and the answer both read. Absent
+/// files are empty: a project without them is still one you can talk about.
+fn seed_conversation(ws: Option<&std::path::Path>) -> Conversation {
+    let read = |name: &str| {
+        ws.and_then(|w| std::fs::read_to_string(w.join(name)).ok())
+            .unwrap_or_default()
+    };
+    Conversation::open(&read("README.md"), &read("TODO.md"))
+}
+
+/// Stream the phone's chat turn back to it, and act on its answer to an edit offer.
+fn pump_phone(state: &mut State) {
+    if let Some((task, rx)) = &state.phone.offer {
+        let answer = match rx.try_recv() {
+            Err(TryRecvError::Empty) => None,
+            Ok(Confirmation::Deny(_)) | Err(TryRecvError::Disconnected) => Some(None),
+            Ok(_) => Some(Some(task.clone())),
+        };
+        if let Some(answer) = answer {
+            state.phone.offer = None;
+            match answer {
+                Some(task) if state.session.is_none() => {
+                    state
+                        .rows
+                        .push(Row::ok("📱", "edit run approved from phone"));
+                    start(state, task);
+                }
+                Some(_) => phone_note(state, "busy — a run is in progress; stop it first"),
+                None => phone_note(state, "ok — not doing it"),
+            }
+        }
+    }
+
+    let Some(turn) = &state.phone.turn else {
+        return;
+    };
+    // Before draining: a worker that has finished sent everything it will, so this drain
+    // is its last.
+    let finished = turn.is_finished();
+    for ev in turn.drain() {
+        let Some(r) = &state.remote else { break };
+        match ev {
+            ChatEvent::Token(delta) => {
+                state.phone.typed.push_str(&delta);
+                r.mirror.push(sc_core::AgentEvent::ChatDelta {
+                    cumulative: sc_plugin_agent::chat::visible_so_far(&state.phone.typed),
+                });
+            }
+            ChatEvent::Reply { text, .. } => {
+                if let Some(c) = &mut state.phone.convo {
+                    c.record_reply(&text);
+                }
+                let (shown, _) = sc_plugin_agent::chat::parse_reply(&text);
+                r.push_chat("agent", shown);
+            }
+            ChatEvent::ProposedFix(task) => {
+                let (tx, rx) = std::sync::mpsc::channel();
+                r.mirror
+                    .register_confirm(&task, "start an edit run for this?", tx);
+                state
+                    .rows
+                    .push(Row::ok("📱", format!("phone offered  {task}")));
+                state.phone.offer = Some((task, rx));
+            }
+            ChatEvent::SuggestedCommand(cmd) => r.note(format!("suggested command: {cmd}")),
+            ChatEvent::Failed(why) => r.note(why),
+        }
+    }
+    if finished {
+        state.phone.turn = None;
+    }
+}
+
+fn phone_note(state: &State, text: &str) {
+    if let Some(r) = &state.remote {
+        r.note(text);
     }
 }
 
@@ -745,6 +883,7 @@ mod tests {
             board: SwarmBoard::default(),
             remote: None,
             remote_line: None,
+            phone: PhoneChat::default(),
         }
     }
 
@@ -919,5 +1058,157 @@ mod tests {
         assert!(state.session.is_none());
         assert!(state.asks.is_empty());
         assert!(matches!(reply_rx.try_recv(), Ok(Confirmation::Deny(_))));
+    }
+
+    // ── The phone's classified chat ─────────────────────────────────────────────
+
+    /// A mirror-serving state with no run and NO project: an approved offer that reaches
+    /// `start` stops at "open a project first" instead of spawning a real agent run.
+    fn idle_phone() -> State {
+        let (_e, ev_rx) = mpsc::channel();
+        let (_p, pending_rx) = mpsc::channel();
+        let mut state = with_remote(empty_state(Session::from_channels(ev_rx, pending_rx)));
+        state.session = None;
+        state.workspace = None;
+        state
+    }
+
+    /// Hand the phone a finished chat turn that produced `events`, and pump it.
+    fn feed(state: &mut State, events: Vec<ChatEvent>) {
+        let (tx, rx) = mpsc::channel();
+        for e in events {
+            tx.send(e).unwrap();
+        }
+        drop(tx);
+        let turn = ChatSession::from_events(rx);
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !turn.is_finished() {
+            assert!(Instant::now() < deadline, "the stub worker never finished");
+            std::thread::yield_now();
+        }
+        state.phone.turn = Some(turn);
+        pump_phone(state);
+    }
+
+    /// What the phone shows: (role, text) for every chat line.
+    fn phone_lines(state: &State) -> Vec<(String, String)> {
+        let (events, _, _) = state.remote.as_ref().unwrap().mirror.since(0);
+        events
+            .into_iter()
+            .filter_map(|e| match e {
+                sc_core::AgentEvent::ChatMessage { role, text } => Some((role, text)),
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// The id of the confirm card the phone is showing, if one is still open.
+    fn open_card(state: &State) -> Option<u64> {
+        let mirror = &state.remote.as_ref().unwrap().mirror;
+        let (events, _, _) = mirror.since(0);
+        events.into_iter().rev().find_map(|e| match e {
+            sc_core::AgentEvent::ConfirmPending { id, .. } if mirror.confirmer().is_pending(id) => {
+                Some(id)
+            }
+            _ => None,
+        })
+    }
+
+    fn reply(text: &str) -> ChatEvent {
+        ChatEvent::Reply {
+            text: text.to_string(),
+            intent: None,
+            truncated: false,
+        }
+    }
+
+    /// **The bug this replaced.** "hi" from the phone started an edit run that wrote
+    /// `//! hi` into a source file. Classified as chat, it is answered and nothing runs.
+    #[test]
+    fn a_phone_chat_is_answered_and_starts_nothing() {
+        let mut state = idle_phone();
+        feed(
+            &mut state,
+            vec![
+                ChatEvent::Token("hel".into()),
+                ChatEvent::Token("lo".into()),
+                reply("hello"),
+            ],
+        );
+        assert!(state.session.is_none(), "a chat must never start a run");
+        assert!(state.phone.turn.is_none(), "the finished turn is cleared");
+        assert!(state.phone.offer.is_none());
+        assert!(phone_lines(&state).contains(&("agent".into(), "hello".into())));
+    }
+
+    /// A change request arrives as a card, and only the phone's yes reaches `start`.
+    #[test]
+    fn an_edit_offer_waits_for_the_phone_to_approve() {
+        let mut state = idle_phone();
+        feed(
+            &mut state,
+            vec![
+                reply("approve it"),
+                ChatEvent::ProposedFix("add a comment".into()),
+            ],
+        );
+        assert!(state.session.is_none(), "an offer is not a run");
+        let id = open_card(&state).expect("the phone shows a card");
+
+        pump_phone(&mut state);
+        assert!(state.phone.offer.is_some(), "still waiting for an answer");
+
+        let confirmer = state.remote.as_ref().unwrap().mirror.confirmer();
+        assert!(confirmer.resolve(id, Confirmation::AllowOnce));
+        pump_phone(&mut state);
+        assert!(state.phone.offer.is_none());
+        let texts: Vec<_> = state.rows.iter().map(|r| format!("{r:?}")).collect();
+        assert!(
+            texts.iter().any(|t| t.contains("approved from phone")),
+            "{texts:?}"
+        );
+        // `start` ran — and, with no project in this test, refused to spawn.
+        assert!(texts.iter().any(|t| t.contains("open a project first")));
+    }
+
+    #[test]
+    fn a_denied_offer_starts_nothing() {
+        let mut state = idle_phone();
+        feed(
+            &mut state,
+            vec![ChatEvent::ProposedFix("add a comment".into())],
+        );
+        let id = open_card(&state).unwrap();
+        let confirmer = state.remote.as_ref().unwrap().mirror.confirmer();
+        assert!(confirmer.resolve(id, Confirmation::Deny("no".into())));
+        pump_phone(&mut state);
+        assert!(state.phone.offer.is_none());
+        assert!(state
+            .rows
+            .iter()
+            .all(|r| !format!("{r:?}").contains("approved")));
+        assert!(phone_lines(&state).contains(&("system".into(), "ok — not doing it".into())));
+    }
+
+    /// Stop from the phone withdraws the card, and the withdrawal is not read as a no.
+    #[test]
+    fn a_phone_stop_withdraws_an_open_offer() {
+        let mut state = idle_phone();
+        feed(
+            &mut state,
+            vec![ChatEvent::ProposedFix("add a comment".into())],
+        );
+        assert!(open_card(&state).is_some());
+        state
+            .remote
+            .as_ref()
+            .unwrap()
+            .mirror
+            .inject(InboundCmd::Cancel);
+        pump_remote(&mut state);
+        pump_phone(&mut state);
+        assert!(state.phone.offer.is_none());
+        assert!(open_card(&state).is_none(), "the card is settled");
+        assert!(!phone_lines(&state).contains(&("system".into(), "ok — not doing it".into())));
     }
 }

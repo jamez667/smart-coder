@@ -288,7 +288,7 @@ self-approval, under any ceremony, behind any flag.
 - **`sc-daemon`** — a durable on-disk queue and a serial runner, the first thing
   in the workspace that outlives its launching process. Everything today is
   thread-scoped: `Session::spawn` dies with the GUI, `sc-web serve` exits when the
-  run drains, and the remote mirror attaches to a session it does not own (an idle one can start a run from a phone message).
+  run drains, and the remote mirror attaches to a session it does not own (a phone message is classified, and a change starts only on an approve).
 - **A third front-end over `sc-workflow`**, not a second pipeline. It resolves
   artifact directories through `sc_workflow::artifact_dirs`, so a phone-filed task
   and a desktop session land in the same `specs/<slug>/` — which is what makes a

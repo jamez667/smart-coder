@@ -450,7 +450,10 @@ It never writes to stdout — that is the protocol stream, so its URL goes out a
 panel and as a notification, after a two-second retry for a restart race; it never
 moves to another port, because `tailscale serve` forwards to this one. A confirm
 is answerable from either side, and whichever answers first settles the other.
-Workflow gates are desktop-only, as they always were.
+Workflow gates are desktop-only, as they always were. A phone message never edits on its
+own: `spawn_planning` classifies it, and with `offer_edits` every change intent becomes a
+`ProposedFix` card rather than a run <!--@ crates/sc-plugin-agent/src/chat_session.rs -->.
+The classifier can guess wrong, so a guess lands on a question to the user, never a write.
 
 Two losses, named here rather than discovered later. `iced` widget state cannot
 cross a process boundary, so the per-turn `text_editor` widgets that make chat
