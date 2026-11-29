@@ -40,6 +40,9 @@ pub fn iterate_instruction(task: &str, workspace: &Path) -> String {
     };
     format!(
         "You are editing an EXISTING project in place. Make this change:\n\n{task}\n\n\
+         First find WHERE the behaviour happens: use run_command to search the code \
+         (for example grep -rn <name> src) for the names the change touches, and read the place that \
+         runs it, not only the file that defines it. \
          Work by reading the files that are relevant to the change, then editing them with \
          edit_file (or write_file for a new file). Do NOT recreate the project from scratch \
          and do NOT rewrite unrelated files. Use run_verification to confirm it still \

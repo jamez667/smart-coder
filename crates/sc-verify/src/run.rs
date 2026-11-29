@@ -148,11 +148,51 @@ pub struct CommandResult {
 /// duplicated this logic once and the two drifted, leaving the agent's own
 /// `run_command` on `cmd` after the verifier had been fixed.
 pub fn host_shell() -> (&'static str, &'static str) {
-    if cfg!(windows) && !posix_sh_available() {
-        ("cmd", "/C")
-    } else {
-        ("sh", "-c")
+    if !cfg!(windows) {
+        return ("sh", "-c");
     }
+    match windows_sh() {
+        Some(sh) => (sh, "-c"),
+        None => ("cmd", "/C"),
+    }
+}
+
+/// Whether [`host_shell`] chose a POSIX shell -- `sh` itself or Git for Windows' launcher.
+pub fn shell_is_posix() -> bool {
+    host_shell().0 != "cmd"
+}
+
+/// The POSIX shell to use on Windows: `sh` on PATH, else Git for Windows' own launcher.
+///
+/// **A GUI does not inherit Git Bash's PATH.** Git for Windows puts only `Git\cmd` on the
+/// system PATH, so the desktop app found no `sh` and ran the agent's `run_command` through
+/// `cmd`: `grep` was "not recognized", `find` was the Windows one, and a model that searched
+/// the code the POSIX way it was taught fell back to `findstr` and `dir /s`. Measured on one
+/// phone run: four of its first five calls were spent on that. `Git\bin\sh.exe` (not
+/// `usr\bin\sh.exe`) is the launcher that puts `/usr/bin` on PATH, so `grep` and `find`
+/// resolve to the POSIX tools inside it.
+fn windows_sh() -> Option<&'static str> {
+    use std::sync::OnceLock;
+    static SH: OnceLock<Option<String>> = OnceLock::new();
+    SH.get_or_init(|| {
+        if posix_sh_available() {
+            return Some("sh".to_string());
+        }
+        let path = std::env::var_os("PATH")?;
+        std::env::split_paths(&path)
+            .filter(|dir| dir.join("git.exe").is_file())
+            .filter_map(|dir| git_launcher_sh(&dir))
+            .find(|sh| sh.is_file())
+            .map(|sh| sh.to_string_lossy().into_owned())
+    })
+    .as_deref()
+}
+
+/// `Git\cmd` or `Git\bin` (the dirs `git.exe` lives in) -> `Git\bin\sh.exe`.
+fn git_launcher_sh(git_dir: &Path) -> Option<std::path::PathBuf> {
+    let name = git_dir.file_name()?.to_string_lossy().to_ascii_lowercase();
+    (name == "cmd" || name == "bin")
+        .then(|| git_dir.parent().map(|root| root.join("bin").join("sh.exe")))?
 }
 
 /// Is a POSIX shell on PATH? Probed once; the answer cannot change mid-process.
@@ -186,8 +226,7 @@ pub fn posix_sh_available() -> bool {
 /// POSIX hosts, where it is already correct.
 pub fn shell_path(path: &Path) -> String {
     let raw = path.to_string_lossy().into_owned();
-    let (shell, _) = host_shell();
-    if shell != "sh" || !raw.contains('\\') {
+    if !shell_is_posix() || !raw.contains('\\') {
         return raw;
     }
     // `C:\a\b` -> `/c/a/b`. Anything without a drive letter just gets its
@@ -691,7 +730,10 @@ mod tests {
         let ws = std::path::Path::new(".");
         let cmd = build_command(&Sandbox::Host, ws, "echo hi");
         let prog = cmd.get_program().to_string_lossy().into_owned();
-        assert!(prog == "cmd" || prog == "sh", "host uses the shell: {prog}");
+        assert!(
+            prog == "cmd" || prog == "sh" || prog.ends_with("sh.exe"),
+            "host uses the shell: {prog}"
+        );
     }
 
     /// Collect a `Command`'s program + args as owned strings, for pure assertions.
@@ -832,10 +874,40 @@ mod tests {
     /// Both callers must make the same choice, or they drift -- which is exactly
     /// how the agent's `run_command` stayed on `cmd` after the verifier was fixed.
     #[test]
+    fn git_on_path_leads_to_its_launcher_sh() {
+        let root = Path::new("C:\\Program Files\\Git");
+        let want = Some(root.join("bin").join("sh.exe"));
+        assert_eq!(git_launcher_sh(&root.join("cmd")), want);
+        assert_eq!(git_launcher_sh(&root.join("bin")), want);
+        assert_eq!(git_launcher_sh(&root.join("mingw64")), None);
+    }
+
+    /// The agent searches code with `grep`; under `cmd` it is "not recognized".
+    #[test]
+    fn the_host_shell_has_grep_when_it_is_posix() {
+        let git_sh_on_path = std::env::var_os("PATH").is_some_and(|p| {
+            std::env::split_paths(&p)
+                .filter(|d| d.join("git.exe").is_file())
+                .any(|d| git_launcher_sh(&d).is_some_and(|sh| sh.is_file()))
+        });
+        if cfg!(windows) && git_sh_on_path {
+            assert!(
+                shell_is_posix(),
+                "Git for Windows is installed, yet the shell is cmd"
+            );
+        }
+        if !shell_is_posix() {
+            return;
+        }
+        let r = run_command(Path::new("."), "echo needle | grep -c needle");
+        assert_eq!(r.output.trim(), "1", "grep ran: {}", r.output);
+    }
+
+    #[test]
     fn host_shell_is_the_single_source_of_truth() {
         let (shell, flag) = host_shell();
         assert!(
-            (shell == "sh" && flag == "-c") || (shell == "cmd" && flag == "/C"),
+            (shell_is_posix() && flag == "-c") || (shell == "cmd" && flag == "/C"),
             "unexpected shell pair: {shell} {flag}"
         );
         // On a machine with a POSIX sh -- which this repo requires on Windows too --
@@ -889,7 +961,7 @@ mod tests {
     #[test]
     fn a_windows_path_is_converted_for_a_posix_shell() {
         let converted = shell_path(Path::new("C:\\Users\\mail\\ws"));
-        if host_shell().0 == "sh" {
+        if shell_is_posix() {
             assert_eq!(converted, "/c/Users/mail/ws");
             assert!(
                 !converted.contains('\\'),
