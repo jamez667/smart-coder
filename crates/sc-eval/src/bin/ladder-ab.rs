@@ -113,7 +113,7 @@ fn main() {
     // reason. Refuse loudly rather than record a number that means nothing.
     if !posix_sh_available() {
         eprintln!(
-            "error: no POSIX `sh` on PATH. The ladder's verify commands need one;              launch from Git Bash or put Git's usr/bin on PATH."
+            "error: no POSIX `sh` on PATH. The ladder's verify commands need one; launch from Git Bash or put Git's usr/bin on PATH."
         );
         std::process::exit(2);
     }

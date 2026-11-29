@@ -1541,3 +1541,89 @@ fn a_clean_stop_with_a_parseable_call_raises_nothing() {
 
     let _ = std::fs::remove_dir_all(&ws);
 }
+
+const A_RS: &str = "fn a() {\n    let caps = \"caps\";\n}\n";
+
+/// A backend whose first reply runs to the cap INSIDE an `edit_file` call, the way run 1 on
+/// memosy did: the model re-sent a large block as new_str and the server cut it off.
+struct CutOffEdit(std::cell::RefCell<usize>, std::cell::RefCell<Vec<String>>);
+
+/// The shape of the real one: the model looped its keys -- old_str, new_str, old_str, old_str,
+/// new_str -- re-sending the same block until the cap cut it off mid-string.
+fn cut_off_edit_reply() -> String {
+    let block = r#"fn a() {\n    let caps = \"caps\";\n}"#;
+    format!(
+        r#"{{"tool":"edit_file","path":"a.rs","old_str":"{block}","new_str":"{block}","old_str":"{block}","old_str":"{block}","new_str":"fn a() {{\n    let caps = \"ca"#
+    )
+}
+
+impl ModelBackend for CutOffEdit {
+    fn name(&self) -> &str {
+        "cut-off-edit"
+    }
+    fn capabilities(&self) -> Capabilities {
+        Capabilities {
+            max_context_tokens: 16_384,
+            tool_calling: ToolCalling::None,
+            on_device: false,
+        }
+    }
+    fn generate(&self, r: &GenerateRequest) -> Result<GenerateResponse> {
+        let mut n = self.0.borrow_mut();
+        *n += 1;
+        if let Some(last) = r.messages.last() {
+            self.1.borrow_mut().push(last.content.clone());
+        }
+        Ok(if *n == 1 {
+            GenerateResponse::with_finish_reason(cut_off_edit_reply(), Some("length".into()))
+        } else {
+            GenerateResponse::with_finish_reason(r#"{"tool":"finish"}"#, Some("stop".into()))
+        })
+    }
+}
+
+/// **A reply cut off inside an edit is never applied.**
+///
+/// The repair ladder can read an edit out of a call that never closed, by guessing where its
+/// strings end -- and on run 1 it guessed a quote inside the code, so `caps","old_str":"...`
+/// went into touch.rs and the build went red. The guard refuses any mutating call a cut-off
+/// reply only yields through repair, and tells the model to send a smaller edit.
+#[test]
+fn a_reply_cut_off_inside_an_edit_is_not_applied() {
+    use sc_core::ToolCallStrategy;
+    let registry = default_registry();
+    // Not vacuous: without the guard, the ladder DOES salvage an edit from this reply.
+    assert!(
+        ParseRepair
+            .extract(&cut_off_edit_reply(), &registry)
+            .is_ok(),
+        "the repair ladder should salvage something from the cut-off reply"
+    );
+
+    let ws = temp("cutoffedit");
+    std::fs::write(ws.join("a.rs"), A_RS).unwrap();
+    let model = CutOffEdit(Default::default(), Default::default());
+    run_agent_observed(
+        &model,
+        None,
+        &registry,
+        &ParseRepair,
+        "edit a.rs",
+        &ws,
+        &AgentConfig::default(),
+        &FnSink(|_: &AgentEvent| {}),
+    )
+    .unwrap();
+
+    assert_eq!(
+        std::fs::read_to_string(ws.join("a.rs")).unwrap(),
+        A_RS,
+        "a cut-off edit must not touch the file"
+    );
+    let prompts = model.1.borrow();
+    assert!(
+        prompts.iter().any(|p| p.contains("NOTHING was applied")),
+        "the model must be told the edit was not applied, got: {prompts:?}"
+    );
+    let _ = std::fs::remove_dir_all(&ws);
+}

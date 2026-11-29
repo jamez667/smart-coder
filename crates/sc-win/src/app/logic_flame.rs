@@ -39,7 +39,7 @@ impl App {
         self.flame_error = match self.flame_tool {
             Some(t) => Some(format!("Found {}. Recording is available.", t.label())),
             None => Some(
-                "Still no sampling profiler on PATH. If you just installed one, its                  directory (usually ~/.cargo/bin) may not be on this app's PATH —                  restarting the app picks up a changed environment."
+                "Still no sampling profiler on PATH. If you just installed one, its directory (usually ~/.cargo/bin) may not be on this app's PATH — restarting the app picks up a changed environment."
                     .to_string(),
             ),
         };

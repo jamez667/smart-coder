@@ -21,6 +21,10 @@ pub enum RepairError {
     /// Every call in the reply was corrupt/run-on (a string arg absorbed the next arg or call), so
     /// applying any would splice raw JSON into a file. Rejected — the model is re-prompted.
     Swallowed,
+    /// The reply ran to the length cap inside an `edit_file` call, so the call never closed.
+    /// Only a repair rung could read an edit out of it, and the half it guessed is not the
+    /// edit the model meant — so nothing is applied.
+    CutOffEdit,
 }
 
 impl RepairError {
@@ -46,6 +50,11 @@ impl RepairError {
             RepairError::Swallowed => {
                 "your reply ran multiple tool calls together and a string argument absorbed the \
                  next one — the edit content was corrupt"
+                    .to_string()
+            }
+            RepairError::CutOffEdit => {
+                // ONE LINE: rustfmt reflows backslash continuations into literal spaces.
+                "your reply was cut off at the length limit before the edit_file call closed, so NOTHING was applied. Send a SMALLER edit: an old_str of just the few lines that mark the spot, and a new_str holding only those lines as they should be - never repeat a large block unchanged"
                     .to_string()
             }
         };

@@ -712,7 +712,7 @@ fn a_model_insisting_it_is_done_ends_the_run_instead_of_burning_the_budget() {
     );
     assert!(
         ladder.len() <= 2,
-        "the ladder must not keep paying for rounds that change nothing, it fired {} times:          {ladder:#?}",
+        "the ladder must not keep paying for rounds that change nothing, it fired {} times: {ladder:#?}",
         ladder.len()
     );
 

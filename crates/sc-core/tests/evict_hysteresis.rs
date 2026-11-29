@@ -193,7 +193,7 @@ fn eviction_does_not_fire_on_consecutive_turns() {
     for w in shrinks.windows(2) {
         assert!(
             w[1] > w[0] + 1,
-            "eviction fired on consecutive turns {} and {} -- the prefix broke twice in a              row. Sizes: {sizes:?}, shrinks: {shrinks:?}",
+            "eviction fired on consecutive turns {} and {} -- the prefix broke twice in a row. Sizes: {sizes:?}, shrinks: {shrinks:?}",
             w[0],
             w[1]
         );

@@ -246,6 +246,13 @@ pub(super) fn repair_file_content_call(raw: &str) -> Option<serde_json::Value> {
     Some(serde_json::Value::Object(obj))
 }
 
+/// Whether `raw` holds at least one tool call that parses as a COMPLETE JSON object, with no
+/// repair rung needed. A reply cut off at the length cap mid-call has none; anything the repair
+/// ladder reads out of it is a guess at where the cut-off strings end.
+pub fn has_complete_call(raw: &str, registry: &ToolRegistry) -> bool {
+    !validated_calls(raw, registry).0.is_empty()
+}
+
 /// Whether `raw` would be recovered by the truncation salvage — i.e. it's a `write_file`/
 /// `create_file` whose content was cut off mid-string, and neither strict parsing nor the
 /// closed-quote repair applies. The loop uses this to steer the model to `append_file` the

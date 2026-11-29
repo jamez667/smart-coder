@@ -978,7 +978,7 @@ fn screen_from(
 pub fn check_base_url(base_url: &str) -> std::result::Result<(), String> {
     let base_url = base_url.trim();
     if base_url.is_empty() {
-        return Err("an absolute address is required - a sign-in link cannot be                     built from the Host header, which is attacker-controlled"
+        return Err("an absolute address is required - a sign-in link cannot be built from the Host header, which is attacker-controlled"
             .to_string());
     }
     if !base_url.starts_with("https://") && !base_url.starts_with("http://") {
@@ -986,7 +986,7 @@ pub fn check_base_url(base_url: &str) -> std::result::Result<(), String> {
     }
     if !base_url.starts_with("https://") && !is_private_host(base_url) {
         return Err(
-            "must be https:// - a sign-in link is a credential in a URL, and plain              HTTP puts it in the clear. (http://localhost is allowed for trying it              locally.)"
+            "must be https:// - a sign-in link is a credential in a URL, and plain HTTP puts it in the clear. (http://localhost is allowed for trying it locally.)"
                 .to_string(),
         );
     }

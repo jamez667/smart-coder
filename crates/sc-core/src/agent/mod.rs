@@ -1019,12 +1019,14 @@ pub fn run_agent_observed(
                 kind: FaultKind::ReplyTruncated,
                 detail: if spent_it_all_thinking {
                     format!(
-                        "the reply stopped at the {}-token cap having emitted NO content at \n                         all -- a reasoning model spent the entire budget thinking, so it \n                         never got to answer. Raise `response_reserve_tokens`.",
+                        // ONE LINE each: a `\` continuation here came out of rustfmt as
+                        // literal newlines and spaces in the event text.
+                        "the reply stopped at the {}-token cap having emitted NO content at all -- a reasoning model spent the entire budget thinking, so it never got to answer. Raise `response_reserve_tokens`.",
                         cfg.response_reserve_tokens
                     )
                 } else {
                     format!(
-                        "the reply stopped at the {}-token cap after {} chars; any tool call \n                         it was about to emit was cut off. Raise `response_reserve_tokens` \n                         if this repeats, or the model is not converging on a call.",
+                        "the reply stopped at the {}-token cap after {} chars; any tool call it was about to emit was cut off. Raise `response_reserve_tokens` if this repeats, or the model is not converging on a call.",
                         cfg.response_reserve_tokens,
                         resp.content.len()
                     )
@@ -1162,6 +1164,27 @@ pub fn run_agent_observed(
                 .ok_or(e)
             } else {
                 Err(e)
+            }
+        });
+        // A reply cut off at the cap never closed its call, so any mutating call read out of it
+        // came from a repair rung guessing where the cut-off strings end. Applying that guess is
+        // how run 1 on memosy wrote `caps","old_str":"...` into touch.rs. Refuse it and ask for a
+        // smaller edit -- except the deliberate partial write_file salvage, which the loop then
+        // steers to append_file the rest.
+        let extracted = extracted.and_then(|call| {
+            let mutating = registry
+                .get(&call.name)
+                .is_some_and(|s| s.side_effect != sc_tools::SideEffect::ReadOnly);
+            let write_salvage = matches!(call.name.as_str(), "write_file" | "append_file")
+                && crate::strategy::is_truncated_write_salvage(&resp.content, registry);
+            if was_cut_off
+                && mutating
+                && !write_salvage
+                && !crate::strategy::has_complete_call(&resp.content, registry)
+            {
+                Err(crate::strategy::RepairError::CutOffEdit)
+            } else {
+                Ok(call)
             }
         });
         // Did this turn's call come from truncation salvage (a write_file whose content was cut
@@ -1430,9 +1453,9 @@ pub fn run_agent_observed(
                                         advice: why.clone(),
                                     });
                                     let o = format!(
-                                        "finish refused — the build passes, but the change does \
-                                         not do the task yet: {why}\nKeep working on the task, \
-                                         then call finish again."
+                                        // ONE LINE: rustfmt reflows a `\` continuation this
+                                        // deep into literal spaces; it did to this string.
+                                        "finish refused — the build passes, but the change does not do the task yet: {why}\nKeep working on the task, then call finish again."
                                     );
                                     if plan.record_attempt() > cfg.step_retry_budget {
                                         plan.fail_active();
@@ -1653,7 +1676,7 @@ pub fn run_agent_observed(
                         // string once already.
                         "\n\nYour reply was cut off because it ran too long. You are THINKING OUT LOUD instead of answering. Do not re-read anything - the code you need is already above. Reply with ONE JSON object now: {\"tool\":\"finish\",\"summary\":\"<your answer: the file, the line, the cause, the fix>\"}. Keep it under 200 words.",
                     );
-                } else if was_cut_off {
+                } else if was_cut_off && e != crate::strategy::RepairError::CutOffEdit {
                     // A BUILD run that ran to the cap without emitting a call was reasoning,
                     // not malforming -- and until now it got only the generic JSON-syntax
                     // repair prompt, which is advice for a problem it does not have.
