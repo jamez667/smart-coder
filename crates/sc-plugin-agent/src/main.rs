@@ -376,9 +376,19 @@ fn start(state: &mut State, task: String) {
 }
 
 fn stop(state: &mut State) {
-    if let Some(s) = state.session.take() {
-        s.cancel();
+    let had_run = state.session.take().map(|s| s.cancel()).is_some();
+    if had_run {
         state.rows.push(Row::err("■", "cancelled"));
+    }
+    // The session is gone, so its own end never reaches the phone: settle it here, or the
+    // phone keeps showing Stop on a run that no longer exists.
+    if let Some(r) = &state.remote {
+        r.note(if had_run {
+            "run cancelled"
+        } else {
+            "nothing running"
+        });
+        r.mirror.settle();
     }
     // Whatever was blocked is moot now; dropping unblocks those workers.
     clear_asks(state, "run cancelled");
@@ -1210,5 +1220,38 @@ mod tests {
         assert!(state.phone.offer.is_none());
         assert!(open_card(&state).is_none(), "the card is settled");
         assert!(!phone_lines(&state).contains(&("system".into(), "ok — not doing it".into())));
+    }
+
+    /// The phone shows Stop while the mirror is not done. Chat is not a run, and a Stop with
+    /// nothing running must still settle it — the phone sat on Stop with no way out.
+    #[test]
+    fn a_phone_with_nothing_running_is_never_stuck_on_stop() {
+        let mut state = idle_phone();
+        let done = |state: &State| state.remote.as_ref().unwrap().mirror.since(0).2;
+        feed(&mut state, vec![reply("hello")]);
+        assert!(done(&state), "a chat turn is not a run");
+
+        state
+            .remote
+            .as_ref()
+            .unwrap()
+            .mirror
+            .push(sc_core::AgentEvent::RunStarted {
+                task: "t".into(),
+                prompt_budget: 100,
+            });
+        assert!(!done(&state));
+        state
+            .remote
+            .as_ref()
+            .unwrap()
+            .mirror
+            .inject(InboundCmd::Cancel);
+        pump_remote(&mut state);
+        assert!(
+            done(&state),
+            "Stop settles the phone even with no session to cancel"
+        );
+        assert!(phone_lines(&state).contains(&("system".into(), "nothing running".into())));
     }
 }

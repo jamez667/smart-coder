@@ -66,7 +66,7 @@ impl Default for RemoteMirror {
 
 impl RemoteMirror {
     pub fn new() -> Self {
-        let hub = Hub::new();
+        let hub = Hub::idle();
         Self {
             confirmer: RemoteConfirmer::new(hub.clone()),
             hub,
@@ -86,6 +86,11 @@ impl RemoteMirror {
     /// for every agent/chat event).
     pub fn push(&self, event: sc_core::AgentEvent) {
         self.hub.push(event);
+    }
+
+    /// The run is over, however it ended — the phone leaves its Stop state on this.
+    pub fn settle(&self) {
+        self.hub.settle();
     }
 
     /// What a client polling `/events?from=` would get: the events, the next cursor, done.

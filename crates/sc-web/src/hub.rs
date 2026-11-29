@@ -44,6 +44,21 @@ impl Hub {
         Self::default()
     }
 
+    /// A hub with nothing live yet — for one that outlives runs (the session mirror). A
+    /// fresh [`Hub::new`] reads as a run in progress, so a phone attached to an idle desktop
+    /// would show Stop before anything had started.
+    pub fn idle() -> Self {
+        let hub = Self::default();
+        hub.settle();
+        hub
+    }
+
+    /// Mark the run over without an event — for a run that ended some way the agent loop
+    /// never narrated (cancelled, failed, a swarm finishing).
+    pub fn settle(&self) {
+        self.inner.lock().unwrap().done = true;
+    }
+
     /// Append an event to the broadcast buffer.
     pub fn push(&self, event: AgentEvent) {
         let mut g = self.inner.lock().unwrap();
@@ -193,6 +208,23 @@ mod tests {
             !hub.is_done(),
             "a long-lived hub's second run is live, not finished"
         );
+    }
+
+    #[test]
+    fn an_idle_hub_is_done_until_a_run_starts() {
+        let hub = Hub::idle();
+        hub.push(AgentEvent::ChatMessage {
+            role: "you".into(),
+            text: "hi".into(),
+        });
+        assert!(hub.is_done(), "chat alone is not a run");
+        hub.push(AgentEvent::RunStarted {
+            task: "t".into(),
+            prompt_budget: 100,
+        });
+        assert!(!hub.is_done());
+        hub.settle();
+        assert!(hub.is_done());
     }
 
     #[test]

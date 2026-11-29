@@ -74,8 +74,14 @@ impl Remote {
     pub fn tee(&self, ev: &UiEvent) {
         match ev {
             UiEvent::Agent(e) => self.mirror.push(e.clone()),
-            UiEvent::Done { summary, .. } => self.note(format!("run finished: {summary}")),
-            UiEvent::Failed(why) => self.note(format!("run failed: {why}")),
+            UiEvent::Done { summary, .. } => {
+                self.note(format!("run finished: {summary}"));
+                self.mirror.settle();
+            }
+            UiEvent::Failed(why) => {
+                self.note(format!("run failed: {why}"));
+                self.mirror.settle();
+            }
             UiEvent::Swarm(_) | UiEvent::Phase { .. } => {}
         }
     }
