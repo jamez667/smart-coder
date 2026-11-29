@@ -1,4 +1,5 @@
-# Build the plugins and install them where the app will find them (spec 25).
+# Build the app and the plugins, and install the plugins where the app will find
+# them (spec 25).
 #
 #     powershell -ExecutionPolicy Bypass -File scripts/install-plugins.ps1
 #     ... -Product crafter        # install into smart-coder-crafter's state dir
@@ -45,9 +46,23 @@ $StateDirs = switch ($Product) {
 }
 
 if (-not $NoBuild) {
-    Write-Host '==> building the plugins (release)'
-    cargo build --release -p sc-plugin-claude -p sc-plugin-agent -p sc-plugin-comply
-    if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
+    # The app is built too, not just the plugins. Host and plugins share
+    # sc-plugin-proto, and a fresh plugin under a stale smart-coder.exe is not an
+    # error anyone sees: the old host cannot use the new plugin's panel pushes, and
+    # the panel just says "Waiting for the plugin..." forever -- which looks like a
+    # hung plugin. Measured: a two-month-old app under today's agent plugin.
+    #
+    # A running app holds smart-coder.exe open, so the link would fail with a bare
+    # "Access is denied". Say why instead.
+    $open = Get-Process smart-coder, smart-coder-crafter -ErrorAction SilentlyContinue
+    if ($open -and -not $WhatIf) {
+        throw "Close Smart Coder first (pid $($open.Id -join ', ')) -- it holds target\release\$($open[0].Name).exe open, so the build cannot replace it."
+    }
+    Write-Host '==> building the app and the plugins (release)'
+    if (-not $WhatIf) {
+        cargo build --release -p sc-win -p sc-plugin-claude -p sc-plugin-agent -p sc-plugin-comply
+        if ($LASTEXITCODE -ne 0) { throw "cargo build failed (exit $LASTEXITCODE)" }
+    }
 }
 
 foreach ($state in $StateDirs) {
