@@ -22,9 +22,26 @@
 //! writes files through its own tools — it always did, as a separate concern from the
 //! editor's buffers — so it requests no capabilities. Buffer edits through the protocol
 //! are a later step, once the run kinds that want them exist.
+//!
+//! # Why the host loop cannot just block on stdin
+//!
+//! A run's events and pending asks live on `Session`'s channels, drained by [`drain`] — and
+//! `drain` only ever ran right after handling one host line. That is fine while the host is
+//! chattering (every keystroke's `BufferChanged`), but this plugin only subscribes to
+//! [`Subscription::WorkspaceChanged`]: once a run starts from the composer, the host has no
+//! further reason to write anything until the user acts again. A worker thread blocked on
+//! [`Pending::Confirm`] or [`Pending::Gate`] — the approval the user is meant to click — then
+//! sits drained-but-unseen: the panel never shows the question, so it never gets an answer,
+//! so the run never moves. That is `run` saying "Working…" forever, which is
+//! indistinguishable from "it never does anything".
+//!
+//! The fix is to stop making the drain conditional on host traffic: a second thread turns
+//! blocking stdin reads into a channel, and the main loop polls it with a short timeout,
+//! draining on every wake whether or not a line arrived.
 
 use std::io::BufRead;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::{RecvTimeoutError, Sender};
+use std::time::Duration;
 
 use sc_plugin_proto::manifest::{CommandDecl, Subscription};
 use sc_plugin_proto::{
@@ -80,8 +97,34 @@ struct State {
     board: SwarmBoard,
 }
 
+/// How often the main loop wakes to drain the live session when the host has sent nothing.
+///
+/// Matches the host's own UI tick (`iced::time::every(50ms)` in `sc-win`), so a run's
+/// progress — and, critically, a pending approval — appears on no worse a cadence than the
+/// editor's own repaint.
+const POLL: Duration = Duration::from_millis(50);
+
 fn main() {
-    let stdin = std::io::stdin();
+    // Blocking stdin reads happen on their own thread and land on `rx`; the main loop never
+    // blocks on stdin directly, so it can also wake on a timeout with no line at all. Without
+    // this, `drain` only ran in response to a host message, and the agent plugin subscribes to
+    // nothing but `WorkspaceChanged` — so once a run started, nothing the user did would ever
+    // cause the next host message that would have revealed a pending approval or the run's own
+    // completion. See the module header.
+    let (tx, rx) = std::sync::mpsc::channel::<String>();
+    std::thread::spawn(move || {
+        let stdin = std::io::stdin();
+        for line in stdin.lock().lines().map_while(Result::ok) {
+            if tx.send(line).is_err() {
+                break; // the main loop has already stopped
+            }
+        }
+        // EOF (the host dropped our stdin) with no explicit Shutdown still has to be
+        // noticed, or a plugin whose host crashed runs forever with nobody reading its
+        // output. Dropping `tx` here does that: the next `recv_timeout` returns
+        // `Disconnected`.
+    });
+
     let mut state = State {
         workspace: None,
         session: None,
@@ -92,17 +135,29 @@ fn main() {
         board: SwarmBoard::default(),
     };
 
-    // The host writes one message per line and waits for nothing, so a blocking read is
-    // correct: this loop IS the plugin. The run's events and its blocked requests are
-    // drained after every host message.
-    for line in stdin.lock().lines().map_while(Result::ok) {
-        if let Outgoing::Message(msg) = sc_plugin_proto::parse_host_line(&line) {
-            if handle(&mut state, *msg) {
-                break;
+    while tick(&rx, &mut state) {}
+}
+
+/// One cycle of the main loop: wait up to [`POLL`] for a host line, handle it if one
+/// arrived, then **always** drain. Returns `false` when the plugin should stop.
+///
+/// The drain must happen on the timeout arm too, not only the `Ok` arm — that is the whole
+/// fix. Split out so this property has somewhere to be pinned by a test with no real stdin
+/// or child process involved.
+fn tick(rx: &std::sync::mpsc::Receiver<String>, state: &mut State) -> bool {
+    match rx.recv_timeout(POLL) {
+        Ok(line) => {
+            if let Outgoing::Message(msg) = sc_plugin_proto::parse_host_line(&line) {
+                if handle(state, *msg) {
+                    return false;
+                }
             }
         }
-        drain(&mut state);
+        Err(RecvTimeoutError::Timeout) => {}
+        Err(RecvTimeoutError::Disconnected) => return false, // stdin closed; the host is gone
     }
+    drain(state);
+    true
 }
 
 /// Handle one host message. Returns true to stop.
@@ -533,4 +588,89 @@ fn send(msg: &PluginMessage) {
     let mut out = std::io::stdout().lock();
     let _ = out.write_all(to_line(msg).as_bytes());
     let _ = out.flush();
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+    use std::time::Instant;
+
+    fn empty_state(session: Session) -> State {
+        State {
+            workspace: Some(std::env::temp_dir()),
+            session: Some(session),
+            rows: Vec::new(),
+            kind: RunKind::Iterate,
+            asks: Vec::new(),
+            plan: Plan::default(),
+            board: SwarmBoard::default(),
+        }
+    }
+
+    /// **The bug this file fixed.** A run blocked on an approval must surface it even when
+    /// the host writes nothing — the agent plugin subscribes to no buffer/selection stream,
+    /// so once a run starts from the composer there may be no further host message, ever,
+    /// until the user answers a question they were never shown. Previously `drain` only ran
+    /// after a host line, so a `Pending` sitting in the channel was invisible: `state.asks`
+    /// stayed empty and the approvals panel kept saying "Nothing waiting" forever.
+    ///
+    /// No child process and no model backend: the worker side of the `Pending` channel is
+    /// fed directly, standing in for a run that is really blocked on `ChannelConfirmer`.
+    #[test]
+    fn a_pending_ask_surfaces_on_a_timeout_with_no_host_message() {
+        let (_ev_tx, ev_rx) = mpsc::channel();
+        let (pending_tx, pending_rx) = mpsc::channel();
+        let mut state = empty_state(Session::from_channels(ev_rx, pending_rx));
+
+        let (reply_tx, _reply_rx) = mpsc::channel();
+        pending_tx
+            .send(Pending::Confirm {
+                command: "rm -rf build".to_string(),
+                default_reason: "shell blocked".to_string(),
+                reply: reply_tx,
+            })
+            .expect("pending channel is open");
+
+        // The host side: kept open but never written to, exactly like a user who submitted
+        // a task and is only watching, not typing or clicking elsewhere.
+        let (_host_tx, host_rx) = mpsc::channel::<String>();
+
+        let start = Instant::now();
+        assert!(tick(&host_rx, &mut state), "no Shutdown; must keep running");
+        assert!(
+            start.elapsed() >= POLL,
+            "tick must actually wait out the poll interval on an idle host, not spin"
+        );
+
+        assert_eq!(
+            state.asks.len(),
+            1,
+            "the pending confirm must reach State.asks from a bare timeout tick, \
+             with no host message ever sent"
+        );
+    }
+
+    /// The companion case: a run that finished while the host was silent must be noticed
+    /// the same way — `state.session` drops to `None` without waiting for a host line.
+    #[test]
+    fn a_finished_run_is_noticed_on_a_timeout_with_no_host_message() {
+        let (ev_tx, ev_rx) = mpsc::channel();
+        let (_pending_tx, pending_rx) = mpsc::channel();
+        let mut state = empty_state(Session::from_channels(ev_rx, pending_rx));
+
+        ev_tx
+            .send(UiEvent::Done {
+                ok: true,
+                summary: "done".to_string(),
+            })
+            .expect("event channel is open");
+
+        let (_host_tx, host_rx) = mpsc::channel::<String>();
+        assert!(tick(&host_rx, &mut state));
+        assert!(
+            state.session.is_none(),
+            "a terminal UiEvent drained on a timeout must end the session"
+        );
+    }
 }

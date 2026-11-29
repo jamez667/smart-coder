@@ -143,6 +143,23 @@ impl Session {
         }
     }
 
+    /// Build a `Session` directly from its channels, with no worker thread and no model
+    /// backend behind it.
+    ///
+    /// Exists so the host loop's drain/scheduling contract — "a `Pending` or `UiEvent` the
+    /// worker sent must surface without needing a host message" — is testable on its own,
+    /// fast and deterministically, from `main.rs`'s own tests (a separate compilation unit
+    /// that cannot reach a `#[cfg(test)]` item in this crate). Not itself gated on `cfg(test)`
+    /// for that reason; nothing in the real binary calls it.
+    pub fn from_channels(events: Receiver<UiEvent>, pending: Receiver<Pending>) -> Self {
+        Self {
+            events,
+            pending,
+            cancel: std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false)),
+            _handle: thread::spawn(|| {}),
+        }
+    }
+
     /// Request cancellation. Idempotent: the agent loop stops at its next turn boundary.
     pub fn cancel(&self) {
         self.cancel
