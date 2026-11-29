@@ -209,7 +209,11 @@ pub(super) fn handle_stall(
     // need to be told to "take a concrete next action" -- that is precisely what it thinks
     // it is doing. It needs to be told it may stop. Take this rung ahead of both the advisor
     // (an expensive T1 call that would arrive at the same answer) and the generic directive.
-    if finished_shape {
+    //
+    // Not on a `check_done` run: there green was green before any edit, so it says nothing
+    // about the task, and "the change is MADE, call finish" pushed a duplicated-region edit
+    // on memosy straight to finish. The generic rungs apply instead.
+    if finished_shape && !cfg.check_done {
         interv.self_recoveries += 1;
         interv.count += 1;
         interv.changed_since_intervention = false;

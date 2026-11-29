@@ -1396,13 +1396,19 @@ pub fn run_agent_observed(
                                 && (green_at_start || cfg.verify_command.is_none())
                                 && done_refusals < done_check::DONE_CHECK_LIMIT
                             {
-                                if let Some(why) = done_check::refusal(
+                                match done_check::refusal(
                                     advisor.unwrap_or(backend),
                                     instruction,
                                     &journal,
                                 ) {
-                                    done_refusals += 1;
-                                    gate = FinishGate::NotDone(why);
+                                    Err(why) => {
+                                        done_refusals += 1;
+                                        gate = FinishGate::NotDone(why);
+                                    }
+                                    Ok(pass) => sink.record(&AgentEvent::Advice {
+                                        trigger: "finish check".to_string(),
+                                        advice: pass,
+                                    }),
                                 }
                             }
                             match gate {

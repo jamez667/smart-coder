@@ -197,3 +197,42 @@ fn without_check_done_a_finish_is_never_judged() {
     assert_eq!(judge.remaining(), 1, "no judge without check_done");
     let _ = std::fs::remove_dir_all(&ws);
 }
+
+#[test]
+fn a_let_through_finish_still_says_what_the_judge_said() {
+    // A judge that passed a fake jiggle left no trace in the feed, and one that errored would
+    // look the same. Both now raise a "finish check" advice.
+    let ws = green_repo();
+    let model = Scripted::new(vec![ODD, FINISH]);
+    let judge = MockBackend::new(Vec::<String>::new());
+    let log = std::sync::Mutex::new(Vec::new());
+    let sink = sc_core::FnSink(|e: &sc_core::AgentEvent| log.lock().unwrap().push(e.clone()));
+
+    let report = sc_core::run_agent_observed(
+        &model,
+        Some(&judge),
+        &default_registry(),
+        &ParseRepair,
+        "Add an is_odd function.",
+        &ws,
+        &checked(),
+        &sink,
+    )
+    .unwrap();
+
+    assert!(report.finished, "stopped {:?}", report.stop_reason);
+    let checks: Vec<String> = log
+        .into_inner()
+        .unwrap()
+        .into_iter()
+        .filter_map(|e| match e {
+            sc_core::AgentEvent::Advice { trigger, advice } if trigger == "finish check" => {
+                Some(advice)
+            }
+            _ => None,
+        })
+        .collect();
+    assert_eq!(checks.len(), 1, "one visible verdict: {checks:?}");
+    assert!(checks[0].contains("no verdict"), "got {checks:?}");
+    let _ = std::fs::remove_dir_all(&ws);
+}

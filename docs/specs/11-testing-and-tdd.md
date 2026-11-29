@@ -134,9 +134,13 @@ prevented. The harness defends the integrity of the signal:
   shown the task, the net diff and each changed file whole, and asked whether the
   program now *behaves* as asked — judged by what the code does, not by its
   comments or names. (Shown the diff alone, a judge passed a "chest" region added
-  under a `// Jiggle` comment; shown the file, it saw nothing moved.) Only an explicit NOT DONE refuses, and its reason goes back to the model;
-  an error or anything else lets the finish through, and after two refusals the
-  finish is honoured regardless. The judge refuses a finish and nothing more — it
+  under a `// Jiggle` comment; shown the file, it saw nothing moved.) Only an explicit NOT DONE refuses, and its reason goes back to the model —
+  or a last line of DONE followed by a reason, since only NOT DONE carries one (a
+  judge reasoned "so the capsules will not jiggle" and wrote it as `DONE: …`). An
+  error or anything else lets the finish through, and after two refusals the
+  finish is honoured regardless. Every verdict, a pass or a judge that gave none,
+  shows in the feed as a "finish check" advice. Nor does the stall ladder tell
+  such a run "the change is made, call finish": green says nothing about its task. The judge refuses a finish and nothing more — it
   never writes. A green check on such a run is reported as "nothing is broken",
   never "you are done". Measured: asked to make a touch *jiggle*, a run renamed a
   region string, saw `cargo check` pass and finished as "done — verify green".

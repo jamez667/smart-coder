@@ -131,9 +131,35 @@ fn span(a: &str, b: &str) -> Vec<String> {
 
 /// Read the judge's reply. Only an explicit NOT DONE refuses; anything else — DONE, waffle,
 /// an empty reply — lets the finish through. A judge must earn a refusal, never a pass.
+///
+/// Except one shape: a last line of DONE followed by a reason. Only NOT DONE carries a reason
+/// in the format, and measured, Gemma reasoned "chest is not pushable, so the capsules will not
+/// jiggle" and then wrote `DONE: the "chest" region is not included…` — its reason, under the
+/// wrong word.
 pub(super) fn parse_verdict(reply: &str) -> Verdict {
     let upper = reply.to_ascii_uppercase();
     let Some(at) = upper.rfind("NOT DONE") else {
+        let last = reply
+            .lines()
+            .rev()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .unwrap_or("");
+        let last = last.trim_start_matches(['*', '`', '#', ' ']);
+        if last
+            .get(..4)
+            .is_some_and(|w| w.eq_ignore_ascii_case("DONE"))
+        {
+            let why = last[4..]
+                .trim_start_matches(['*', '`'])
+                .trim_start_matches([':', '-', '—', ',', ' '])
+                .trim()
+                .trim_matches(['<', '>', '*', '`', '.'])
+                .trim();
+            if !why.is_empty() {
+                return Verdict::NotDone(why.to_string());
+            }
+        }
         return Verdict::Done;
     };
     // The reason is the rest of that line. A judge that echoes the format back
@@ -155,20 +181,25 @@ pub(super) fn parse_verdict(reply: &str) -> Verdict {
     Verdict::NotDone(why.to_string())
 }
 
-/// Why `finish` should be refused, if it should: nothing changed at all, or the judge said
-/// NOT DONE. `None` lets the finish through.
+/// Why `finish` should be refused (`Err`): nothing changed at all, or the judge said NOT DONE.
+/// `Ok` lets the finish through and says why, so a pass is as visible in the feed as a refusal
+/// -- a judge that passed a fake jiggle left no trace at all, and neither would a broken one.
 pub(super) fn refusal(
     judge_backend: &dyn ModelBackend,
     task: &str,
     journal: &Journal,
-) -> Option<String> {
+) -> Result<String, String> {
     let changes = net_changes(journal);
     if changes.is_empty() {
-        return Some("you have not changed anything yet.".to_string());
+        return Err("you have not changed anything yet.".to_string());
     }
-    match judge(judge_backend, task, &changes, &changed_files(journal))? {
-        Verdict::Done => None,
-        Verdict::NotDone(why) => Some(why),
+    match judge(judge_backend, task, &changes, &changed_files(journal)) {
+        Some(Verdict::Done) => Ok("the judge says the change does the task".to_string()),
+        Some(Verdict::NotDone(why)) => Err(why),
+        None => Ok(
+            "the judge gave no verdict (an error or an empty reply), so the finish is let through"
+                .to_string(),
+        ),
     }
 }
 
@@ -231,6 +262,26 @@ mod tests {
             Verdict::NotDone("nothing moves when touched.".into())
         );
         assert!(matches!(parse_verdict("not done"), Verdict::NotDone(_)));
+    }
+
+    #[test]
+    fn a_reason_after_done_is_a_refusal() {
+        // Measured, word for word: the reasoning said it would not jiggle, the verdict said DONE.
+        assert_eq!(
+            parse_verdict("`chest` is not pushable.
+
+DONE: the \"chest\" region is not included in the `pushable` function, so the capsules will not jiggle."),
+            Verdict::NotDone("the \"chest\" region is not included in the `pushable` function, so the capsules will not jiggle".into())
+        );
+        assert_eq!(parse_verdict("**DONE.**"), Verdict::Done);
+        assert_eq!(
+            parse_verdict(
+                "It now springs.
+Done"
+            ),
+            Verdict::Done
+        );
+        assert_eq!(parse_verdict("— DONE"), Verdict::Done);
     }
 
     #[test]
