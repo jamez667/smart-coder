@@ -107,11 +107,29 @@ impl OpenAiBackend {
             // returned a transport error → the workflow's retries all timed out → an
             // empty artifact → "decomposition produced no content" (observed live
             // 2026-06-14: the restaurant-site decomposition that works fine with a long
-            // HTTP timeout). 5 minutes covers the slowest local model without hanging
-            // forever on a truly dead backend.
+            // HTTP timeout).
+            //
+            // It was originally 5 minutes, which turned out to be far too generous for
+            // `agent --json`'s headless sessions: a backend that goes quiet mid-reply (the
+            // remote dev box doing this was seen with its socket already in CLOSE_WAIT —
+            // the *server* had already hung up, but nothing reads that until the next
+            // blocking read times out) left the whole RPC loop parked for 3.5+ minutes
+            // before returning an error, and a historical report had it run for 334
+            // minutes before being force-killed. Traced into `ureq` 3.3.0's own timeout
+            // bookkeeping (`timings.rs`/`transport/tcp.rs`): `timeout_global` is NOT
+            // structurally bypassed here — it's computed from the call's absolute start
+            // time and enforced via `SO_RCVTIMEO` on every blocking read, including the
+            // one `generate_inner`'s `read_json()` is stuck in. A deterministic repro
+            // (`generate_times_out_if_the_backend_goes_silent_after_headers`, below) with
+            // a short override confirms it fires and surfaces as `Err` correctly. So the
+            // 334-minute case was this same single, correctly-enforced deadline just set
+            // far too high for how long anyone should wait to find out a reply died —
+            // not a broken timeout, a mis-sized one. 2 minutes still comfortably covers
+            // the slow-decomposition case above while cutting the worst-case dead wait
+            // to well under what was observed hanging.
             agent: ureq::Agent::config_builder()
                 .http_status_as_error(false)
-                .timeout_global(Some(std::time::Duration::from_secs(300)))
+                .timeout_global(Some(std::time::Duration::from_secs(120)))
                 .build()
                 .into(),
             cancel: None,
@@ -1412,6 +1430,21 @@ Connection: close
         );
     }
 
+    /// **The default global timeout is bounded in the low minutes, not five.**
+    ///
+    /// Pins the actual shipped value so a future "let's be extra safe" bump back
+    /// toward 300s (or an accidental `None`) doesn't quietly resurrect the
+    /// multi-minute-silent-hang symptom this was sized down to fix -- see the long
+    /// comment on `agent` in `OpenAiBackend::new` for the full story.
+    #[test]
+    fn the_default_global_timeout_is_two_minutes_not_five() {
+        let backend = OpenAiBackend::new("http://localhost:11436/v1", "m");
+        assert_eq!(
+            backend.agent.config().timeouts().global,
+            Some(std::time::Duration::from_secs(120).into())
+        );
+    }
+
     #[test]
     fn parses_a_tokenize_reply() {
         assert_eq!(parse_token_count(r#"{"tokens":[1,2,3]}"#), Some(3));
@@ -1504,6 +1537,66 @@ Connection: close
         assert_eq!(resp.cached_prompt_tokens, Some(179));
         assert_eq!(resp.prefilled_prompt_tokens, Some(12));
         assert_eq!(resp.prompt_ms, Some(538.0));
+    }
+
+    /// **A backend that goes silent after the response headers doesn't hang `generate`
+    /// forever.**
+    ///
+    /// The non-streaming twin of the SSE case below: `agent --json` runs with
+    /// `cfg.stream = false`, so every call it makes goes through `generate`/
+    /// `generate_inner`, never `generate_streaming`. The live symptom was the same --
+    /// CLOSE_WAIT, flat CPU, zero progress for minutes -- so this proves the same
+    /// silence is caught on THIS path too. A declared `Content-Length` longer than what
+    /// actually arrives means `read_json` has to keep asking for more bytes that never
+    /// come, so only a timeout (not EOF) can end the wait. Unlike the streaming path
+    /// (which, as the test below demonstrates, swallows a mid-stream timeout as a clean
+    /// end-of-reply), `generate_inner` already propagates `read_json`'s error via `?`,
+    /// so this is expected to -- and must continue to -- come back `Err`, not a
+    /// truncated `Ok`.
+    #[test]
+    fn generate_times_out_if_the_backend_goes_silent_after_headers() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let _ = drain_http_request(&mut sock);
+            // Valid headers promising a 200-byte body; only a few bytes of it ever
+            // arrive, so `read_json` is still short of `Content-Length` when the
+            // server goes quiet.
+            let head =
+                "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 200\r\n\r\n{\"choi";
+            let _ = sock.write_all(head.as_bytes());
+            let _ = sock.flush();
+            // Then: silence. Hold the connection open, never send the rest of the body
+            // or close -- the hang this reproduces outlives any sane test, so just
+            // outlive the test.
+            thread::sleep(std::time::Duration::from_secs(120));
+        });
+
+        // Override just `timeout_global` -- the same single knob production ships with
+        // (see `OpenAiBackend::new`) -- to prove that knob alone is what bounds this
+        // path; no separate `timeout_recv_body` is needed.
+        let mut backend = OpenAiBackend::new(format!("http://{addr}/v1"), "m");
+        backend.agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(std::time::Duration::from_secs(2)))
+            .build()
+            .into();
+
+        let started = std::time::Instant::now();
+        let result = backend.generate(&GenerateRequest::new(vec![Message::user("hi")]));
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "generate took {elapsed:?} against a 2s timeout -- the non-streaming path \
+             doesn't honor ureq's timeout either"
+        );
+        assert!(
+            result.is_err(),
+            "a silently-stalled reply must surface as an error, not hang or return as if \
+             it finished"
+        );
     }
 
     /// **A server that reports only the OpenAI-shaped detail still yields both halves.**
