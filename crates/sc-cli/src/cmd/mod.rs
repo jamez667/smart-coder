@@ -2,6 +2,8 @@
 //! that `main` dispatches to; the shared plumbing lives in [`common`].
 
 pub mod agent;
+mod agent_common;
+pub mod agent_rpc;
 pub mod cargo;
 pub mod chat;
 pub mod common;

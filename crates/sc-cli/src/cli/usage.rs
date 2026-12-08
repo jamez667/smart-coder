@@ -18,7 +18,14 @@ COMMANDS:
     agent [task]    Multi-turn, resumable agent session with the live TUI: like
                     `run`, but drops back to a `you ▸` prompt instead of exiting,
                     so follow-ups reuse the same process. Bare `agent` with no
-                    task goes straight to the prompt. See --session-id.
+                    task goes straight to the prompt. See --session-id. With
+                    --json, runs headless instead: no TUI, no stdin prompt --
+                    reads {\"type\":\"prompt\",\"message\":\"...\"} /
+                    {\"type\":\"abort\"} JSON lines from stdin (one task at a
+                    time, queued if one arrives mid-turn; EOF exits after the
+                    current turn), and emits the same NDJSON event stream as
+                    `run --json` plus a ChatMessage framing each turn (\"you\"
+                    before, \"agent\" after -- the per-turn \"done\" signal).
     plan <task>     Staged planning workflow → specs/<slug>/ (spec 09)
     staged <task>   Plan + BUILD via the staged decomposition engine (JSON stream)
     replay <id>     Re-render a recorded session from its log (spec 06)
@@ -113,6 +120,8 @@ OPTIONS:
   run output, logging & safety (spec 06):
     --json                Emit the event stream as JSON lines on stdout (no TUI).
                           With `trace`, emits the claim report as JSON instead.
+                          With `agent`, runs the whole session headless over
+                          stdin/stdout instead of one task (see `agent` above).
     --log PATH            Write the session log here  [default:
                           .smart-coder/sessions/<id>.jsonl]
     --session-id ID       `agent` only: resume this session if its log already
