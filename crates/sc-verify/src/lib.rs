@@ -9,6 +9,7 @@
 //! Manager can budget and feed back (failures first).
 
 mod delta;
+mod detect;
 mod parse;
 mod report;
 mod run;
@@ -17,6 +18,7 @@ mod run;
 /// suite itself and parses the output but still wants the same comparison
 /// `run_verification_in` makes.
 pub use delta::{forget_runs, note_run};
+pub use detect::detect_verify_command;
 pub use parse::{detect, parse, Framework};
 pub use report::{compile_checklist, compile_errors, CompileError, TestCase, TestReport};
 pub use run::{

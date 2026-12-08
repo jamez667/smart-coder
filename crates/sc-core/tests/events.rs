@@ -356,6 +356,68 @@ fn reports_a_harness_fault_when_verification_is_not_configured() {
     let _ = std::fs::remove_dir_all(&ws);
 }
 
+/// **Detection, not just "configured", must satisfy the loop's own bookkeeping.**
+///
+/// `dispatch.rs` already guesses a command for its own observation text when
+/// `verify_command` is `None`; this is about the LOOP's surrounding bookkeeping
+/// (baseline, the green/fault scoring, auto-finish) picking up the very same guess
+/// instead of treating the run as unconfigured regardless of what the tests did.
+/// A workspace with a real, passing `test_x.py` and no `--verify` flag must score
+/// `Verification { green: true, .. }` with NO `VerifyUnavailable` fault -- not the
+/// `green: false` + fault pair `reports_a_harness_fault_when_verification_is_not_configured`
+/// (above) documents for the genuinely unrecognizable case.
+#[test]
+fn detects_and_credits_verification_when_none_is_configured() {
+    let ws = temp("autoverify");
+    std::fs::write(ws.join("test_x.py"), "def test_ok():\n    assert True\n").unwrap();
+
+    let backend = Scripted::new(vec![
+        r#"{"tool":"run_verification"}"#,
+        r#"{"tool":"finish"}"#,
+    ]);
+
+    let log = Mutex::new(Vec::new());
+    let sink = FnSink(|e: &AgentEvent| log.lock().unwrap().push(e.clone()));
+    let registry = default_registry();
+    // The default config is the point: `verify_command` is None in it, same as the
+    // unconfigured test above -- the difference is entirely in what the workspace
+    // contains for `sc_verify::detect_verify_command` to find.
+    let cfg = AgentConfig::default();
+    assert!(cfg.verify_command.is_none());
+    run_agent_observed(
+        &backend,
+        None,
+        &registry,
+        &ParseRepair,
+        "check it",
+        &ws,
+        &cfg,
+        &sink,
+    )
+    .unwrap();
+
+    let events = log.into_inner().unwrap();
+    assert!(
+        events.iter().any(|e| matches!(
+            e,
+            AgentEvent::Verification { green: true, .. }
+        )),
+        "a detected, passing verify command must score green, got: {events:#?}"
+    );
+    assert!(
+        !events.iter().any(|e| matches!(
+            e,
+            AgentEvent::HarnessFault {
+                kind: FaultKind::VerifyUnavailable,
+                ..
+            }
+        )),
+        "a detected verify command must not also raise VerifyUnavailable, got: {events:#?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&ws);
+}
+
 /// **The third detector must be seen to fire** -- and, just as importantly, seen NOT
 /// to fire on a healthy run.
 ///

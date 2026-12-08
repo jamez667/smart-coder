@@ -452,7 +452,18 @@ pub fn run_agent_observed(
     // COST: exactly one extra verification per run, and only when a verify command is
     // configured. On the capability ladder that is one more `cargo test`/`rustc`
     // invocation per task. Taken here, once, before the loop -- never inside it.
-    let started_green: Option<bool> = cfg.verify_command.as_ref().map(|cmd| {
+    //
+    // The loop's OWN bookkeeping (baseline, cache reuse, the finish gate, the green/fault
+    // scoring, and auto-verify-after-edit) reads this resolved local -- not `cfg.verify_command`
+    // directly -- so a workspace with no `--verify` configured still gets credit for a command
+    // guessed from its manifest/test files (spec 11's `sc_verify::detect_verify_command`),
+    // instead of being scored as an unconditional `VerifyUnavailable` fault with `green: false`
+    // regardless of what the suite actually did.
+    let mut verify_cmd: Option<String> = cfg
+        .verify_command
+        .clone()
+        .or_else(|| sc_verify::detect_verify_command(workspace));
+    let started_green: Option<bool> = verify_cmd.as_ref().map(|cmd| {
         let report = sc_verify::run_verification_in(&cfg.sandbox, workspace, cmd);
         let green = report.all_green();
         sink.record(&AgentEvent::BaselineVerification {
@@ -1332,7 +1343,7 @@ pub fn run_agent_observed(
                     // observation the model reacts to is honest about the harness's reasoning.
                     // Only a GREEN result is replayed -- see `VerifyFreshness::reusable_green`.
                     let cached_verification = (call.name == "run_verification"
-                        && cfg.verify_command.is_some()
+                        && verify_cmd.is_some()
                         && verify_fresh.reusable_green(runlog.lock().last_verification_green()))
                     .then(|| last_verify_observation.clone())
                     .flatten();
@@ -1349,7 +1360,7 @@ pub fn run_agent_observed(
                             cfg.confirmer.as_deref(),
                             &mut session_allow,
                             &cfg.sandbox,
-                            &cfg.verify_command,
+                            &verify_cmd,
                             cfg.dry_run,
                             workspace,
                             cfg.external_tool.as_deref(),
@@ -1373,6 +1384,15 @@ pub fn run_agent_observed(
                     // codegen or build step) without ever touching a journalled path. Same
                     // conservative treatment `stable.refresh_if_changed` already gives it.
                     verify_fresh.touched(changed || call.name == "run_command");
+                    // Detection depends on files the agent may not have written yet at the
+                    // very start (e.g. a fresh scratch workspace with no `test_x.py` until
+                    // this very turn created it) -- re-resolve right after a tool call that
+                    // could have changed the workspace, so the freshly-written test file is
+                    // picked up before the NEXT verification attempt instead of staying
+                    // "unconfigured" for the rest of the run.
+                    if verify_cmd.is_none() {
+                        verify_cmd = sc_verify::detect_verify_command(workspace);
+                    }
 
                     match outcome {
                         ToolOutcome::Finished => {
@@ -1385,7 +1405,7 @@ pub fn run_agent_observed(
                                 .reusable_green(runlog.lock().last_verification_green());
                             let mut gate = gate_finish(
                                 &cfg.sandbox,
-                                &cfg.verify_command,
+                                &verify_cmd,
                                 workspace,
                                 fresh_green,
                             );
@@ -1393,7 +1413,7 @@ pub fn run_agent_observed(
                             // run touched anything: ask whether the change does what was asked.
                             if matches!(gate, FinishGate::Allow(_))
                                 && cfg.check_done
-                                && (green_at_start || cfg.verify_command.is_none())
+                                && (green_at_start || verify_cmd.is_none())
                                 && done_refusals < done_check::DONE_CHECK_LIMIT
                             {
                                 match done_check::refusal(
@@ -1495,7 +1515,7 @@ pub fn run_agent_observed(
                                 // Only a *configured* verification with real test
                                 // detail counts as green (the "no command" message
                                 // isn't a pass).
-                                let configured = cfg.verify_command.is_some();
+                                let configured = verify_cmd.is_some();
                                 // The model asked to run the tests and there were no
                                 // tests to run. That records as `green: false`, which
                                 // is indistinguishable from a failing suite -- so a
@@ -2041,7 +2061,7 @@ pub fn run_agent_observed(
         // it's green the task is done (auto-finish); if not, the failures re-enter
         // the loop as a fresh observation the model reacts to.
         if changed {
-            if let Some(cmd) = &cfg.verify_command {
+            if let Some(cmd) = &verify_cmd {
                 // Run once, keep BOTH the raw output (the lossless record the run log stores,
                 // for the diagnostic) and the parsed report (the failure-first form the model
                 // reacts to). Before, only the compact observation was kept and the raw dump

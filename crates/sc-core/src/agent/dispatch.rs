@@ -271,26 +271,50 @@ pub(super) fn dispatch(
                 r.output.trim()
             ))
         }
-        "run_verification" => match verify_command {
-            Some(cmd) => {
-                let report = sc_verify::run_verification_in(sandbox, workspace, cmd);
-                let mut obs = report.observation();
-                // A red suite names ONE location: the panic site, which on a contract-test
-                // rung is the frozen test file. Resolve the failing assertion to the code
-                // that implements it, so the observation points at something editable.
-                // Silent whenever the resolution is not unambiguous -- see `under_test`.
-                if !report.all_green() {
-                    if let Some(hint) = super::under_test::hint_for(workspace, &obs) {
-                        obs.push('\n');
-                        obs.push_str(&hint);
+        "run_verification" => {
+            // No `--verify` was configured: guess one from the workspace AS IT STANDS
+            // NOW, not as it stood at session start -- a fresh workspace is often
+            // empty until the agent writes its own `test_x.py`, and `verify_command`
+            // is a `Cli` flag fixed for the whole process, so no file the model could
+            // write would ever change it. Without this, an unconfigured project was a
+            // dead end: `run_command "pytest"` is deliberately redirected here (see
+            // `looks_like_test_command` above), and here said only that nothing was
+            // configured -- a small model then spent its whole budget writing
+            // `Makefile`/`pyproject.toml`/`verify.sh` variations trying to make the
+            // harness notice, none of which it was ever going to read.
+            let detected = verify_command
+                .is_none()
+                .then(|| sc_verify::detect_verify_command(workspace))
+                .flatten();
+            match verify_command.as_deref().or(detected.as_deref()) {
+                Some(cmd) => {
+                    let report = sc_verify::run_verification_in(sandbox, workspace, cmd);
+                    let mut obs = report.observation();
+                    if detected.is_some() {
+                        obs = format!(
+                            "(no --verify configured; auto-detected `{cmd}`)\n{obs}"
+                        );
                     }
+                    // A red suite names ONE location: the panic site, which on a contract-test
+                    // rung is the frozen test file. Resolve the failing assertion to the code
+                    // that implements it, so the observation points at something editable.
+                    // Silent whenever the resolution is not unambiguous -- see `under_test`.
+                    if !report.all_green() {
+                        if let Some(hint) = super::under_test::hint_for(workspace, &obs) {
+                            obs.push('\n');
+                            obs.push_str(&hint);
+                        }
+                    }
+                    ToolOutcome::Observation(obs)
                 }
-                ToolOutcome::Observation(obs)
+                None => ToolOutcome::Observation(
+                    "run_verification: no verification command is configured for this project, \
+                     and none could be auto-detected (no Cargo.toml, go.mod, package.json, \
+                     pyproject.toml/setup.py/setup.cfg, or test_*.py file found)"
+                        .into(),
+                ),
             }
-            None => ToolOutcome::Observation(
-                "run_verification: no verification command is configured for this project".into(),
-            ),
-        },
+        }
         _ => execute(call, workspace),
     }
 }
