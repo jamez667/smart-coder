@@ -154,10 +154,12 @@ pub fn run_agent_rpc_cmd(cli: &Cli, task: Option<String>) -> ExitCode {
                 }
                 let _ = wake_tx.send(());
             }
-            // EOF: the other side is gone. Anything merely queued (not yet
-            // started) is moot — never start a turn nobody will read the
-            // result of.
-            *queued.lock().unwrap() = None;
+            // EOF: no more input is coming, but stdout may still be read —
+            // "send a prompt, close stdin, read the reply" is a normal
+            // one-shot script, not an abandoned consumer. Leave `queued`
+            // alone: the main loop already dequeues before checking `eof`
+            // (see below), so a prompt that arrived just before EOF still
+            // gets its turn; only an empty queue ends the loop.
             eof.store(true, Ordering::SeqCst);
             let _ = wake_tx.send(());
         });
