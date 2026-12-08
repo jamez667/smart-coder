@@ -471,13 +471,19 @@ impl OpenAiBackend {
             }
             let line = match line {
                 Ok(l) => l,
-                // A read error mid-stream is NOT the model stopping. Record it as a
-                // truncation so the caller can tell a dropped connection from a
-                // reply that genuinely ended -- otherwise a half-written tool call
-                // reads as malformed JSON from the model.
-                Err(_) => {
-                    finish_reason = Some("error".to_string());
-                    break;
+                // A read error mid-stream (including the read timing out) is NOT the
+                // model stopping -- no `[DONE]` has arrived yet, so the connection
+                // broke before the reply finished. Surface it as `Err`, the same as
+                // the non-streaming path: returning `Ok` with a made-up finish reason
+                // left nothing downstream able to tell a dropped connection from a
+                // reply that genuinely ended short, so a stalled stream silently
+                // became a successful partial reply instead of a retried/reported
+                // failure.
+                Err(e) => {
+                    return Err(DcError::Backend(format!(
+                        "stream from {} broke before it finished: {e}",
+                        self.endpoint()
+                    )));
                 }
             };
             let payload = match line.strip_prefix("data:") {
@@ -1596,6 +1602,54 @@ Connection: close
             result.is_err(),
             "a silently-stalled reply must surface as an error, not hang or return as if \
              it finished"
+        );
+    }
+
+    /// **A backend that goes silent mid-stream doesn't hang `generate_streaming` forever.**
+    ///
+    /// Live symptom (observed against the shared dev backend): the server answers the
+    /// first couple of SSE chunks, then stops sending anything and never closes the
+    /// connection -- the socket ends up stuck in CLOSE_WAIT. With no `Content-Length`
+    /// and no `[DONE]`, nothing but a timeout can tell the client the reply is dead.
+    #[test]
+    fn generate_streaming_times_out_if_the_backend_goes_silent_mid_stream() {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        thread::spawn(move || {
+            let (mut sock, _) = listener.accept().unwrap();
+            let _ = drain_http_request(&mut sock);
+            let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\n\r\n\
+                        data: {\"choices\":[{\"delta\":{\"content\":\"partial\"}}]}\n\n";
+            let _ = sock.write_all(head.as_bytes());
+            let _ = sock.flush();
+            // Then: silence. Hold the connection open, never send [DONE] or close --
+            // the hang this reproduces outlives any sane test, so just outlive the test.
+            thread::sleep(std::time::Duration::from_secs(120));
+        });
+
+        let mut backend = OpenAiBackend::new(format!("http://{addr}/v1"), "m");
+        backend.agent = ureq::Agent::config_builder()
+            .http_status_as_error(false)
+            .timeout_global(Some(std::time::Duration::from_secs(2)))
+            .timeout_recv_body(Some(std::time::Duration::from_secs(2)))
+            .build()
+            .into();
+
+        let started = std::time::Instant::now();
+        let result = backend.generate_streaming(
+            &GenerateRequest::new(vec![Message::user("hi")]),
+            &mut |_| {},
+        );
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < std::time::Duration::from_secs(10),
+            "generate_streaming took {elapsed:?} against a 2s timeout -- the reader doesn't \
+             honor ureq's timeout once it's inside the streaming body"
+        );
+        assert!(
+            result.is_err(),
+            "a silently-stalled stream must surface as an error, not hang or return as if it finished"
         );
     }
 
