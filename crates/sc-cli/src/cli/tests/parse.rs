@@ -798,3 +798,44 @@ fn cargo_still_forwards_top_level_flags() {
     );
     assert!(cli.json, "--json reached the top-level config");
 }
+
+#[test]
+fn bare_agent_with_no_task_is_valid_and_goes_straight_to_the_prompt() {
+    // Unlike `run`/`serve`/`swarm`/`plan`/`staged`, a task-less `agent` is not an
+    // error — it means "go straight to the interactive `you ▸` prompt".
+    let cli = Cli::parse(["agent"]).unwrap();
+    match &cli.command {
+        Command::Agent { task } => assert_eq!(*task, None),
+        other => panic!("expected Agent, got {other:?}"),
+    }
+}
+
+#[test]
+fn agent_with_a_task_runs_it_as_the_first_turn() {
+    let cli = Cli::parse(["agent", "add", "a", "test"]).unwrap();
+    match &cli.command {
+        Command::Agent { task } => assert_eq!(task.as_deref(), Some("add a test")),
+        other => panic!("expected Agent, got {other:?}"),
+    }
+}
+
+#[test]
+fn agent_session_id_works_before_or_after_the_task_and_flags() {
+    // After the task, interleaved with another flag (`--yolo`) that belongs to the
+    // tail-peeling parser, not the top-level loop.
+    let cli = Cli::parse(["agent", "--session-id", "abc123", "do x", "--yolo"]).unwrap();
+    match &cli.command {
+        Command::Agent { task } => assert_eq!(task.as_deref(), Some("do x")),
+        other => panic!("expected Agent, got {other:?}"),
+    }
+    assert_eq!(cli.session_id.as_deref(), Some("abc123"));
+    assert!(cli.yolo);
+
+    // Before the subcommand word too (the top-level loop's own `--session-id` arm).
+    let cli2 = Cli::parse(["--session-id", "xyz789", "agent", "do y"]).unwrap();
+    match &cli2.command {
+        Command::Agent { task } => assert_eq!(task.as_deref(), Some("do y")),
+        other => panic!("expected Agent, got {other:?}"),
+    }
+    assert_eq!(cli2.session_id.as_deref(), Some("xyz789"));
+}

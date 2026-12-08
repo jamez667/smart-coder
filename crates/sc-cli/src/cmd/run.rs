@@ -145,6 +145,8 @@ pub fn run_task(cli: &Cli, task: String) -> ExitCode {
         workspace,
         config: cli.agent_config(),
         log: Some(log_path.clone()),
+        append_log: false,
+        exit_when_done: false,
     };
 
     match sc_tui::run(spec) {

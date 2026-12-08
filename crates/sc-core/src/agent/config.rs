@@ -149,6 +149,11 @@ pub struct AgentConfig {
     /// One seed held constant across N runs makes N copies of a single draw, which looks
     /// stable and measures nothing.
     pub seed: Option<u64>,
+    /// A short plain-text summary of earlier turns from a prior session, folded into the
+    /// prompt as one more segment (`Zone::HistorySummary`) when resuming (`smart-coder
+    /// agent --session-id`). `None` for a fresh session/task — the ordinary prompt shape
+    /// is unaffected.
+    pub prior_conversation: Option<String>,
 }
 
 impl std::fmt::Debug for AgentConfig {
@@ -179,6 +184,7 @@ impl std::fmt::Debug for AgentConfig {
             .field("external_tool", &self.external_tool.is_some())
             .field("sandbox", &self.sandbox)
             .field("diagnose", &self.diagnose)
+            .field("prior_conversation", &self.prior_conversation)
             .finish()
     }
 }
@@ -266,6 +272,7 @@ impl Default for AgentConfig {
             // seed would make every session repeat one draw.
             temperature: None,
             seed: None,
+            prior_conversation: None,
         }
     }
 }

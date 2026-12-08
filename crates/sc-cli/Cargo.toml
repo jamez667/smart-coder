@@ -28,3 +28,6 @@ sc-web = { path = "../sc-web" }
 sc-comply = { path = "../sc-comply" }
 sc-comply-author = { path = "../sc-comply-author" }
 serde_json = { workspace = true }
+# For the Memosy desktop host's hook POSTs (`agent`'s UserPromptSubmit/Stop), the same
+# HTTP client sc-model's OpenAiBackend already uses.
+ureq = { version = "3", features = ["json"] }

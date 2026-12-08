@@ -15,6 +15,10 @@ COMMANDS:
     run <task>      Run a coding task in the current dir with a live TUI
     serve <task>    Run a task and watch it in your browser (web dashboard)
     swarm <task>    Decompose + run with parallel workers (swarm dashboard)
+    agent [task]    Multi-turn, resumable agent session with the live TUI: like
+                    `run`, but drops back to a `you ▸` prompt instead of exiting,
+                    so follow-ups reuse the same process. Bare `agent` with no
+                    task goes straight to the prompt. See --session-id.
     plan <task>     Staged planning workflow → specs/<slug>/ (spec 09)
     staged <task>   Plan + BUILD via the staged decomposition engine (JSON stream)
     replay <id>     Re-render a recorded session from its log (spec 06)
@@ -111,6 +115,9 @@ OPTIONS:
                           With `trace`, emits the claim report as JSON instead.
     --log PATH            Write the session log here  [default:
                           .smart-coder/sessions/<id>.jsonl]
+    --session-id ID       `agent` only: resume this session if its log already
+                          exists under .smart-coder/sessions/, else start a new
+                          one under this id  [default: a freshly generated id]
     --dry-run             Preview only: run read-only tools but never apply an edit
                           or run a command; the workspace is left untouched
     --verbose, -v         Show the full assembled prompt each turn (what the model

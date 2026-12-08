@@ -53,6 +53,12 @@ pub enum Command {
     /// Run a task with the worker swarm (orchestrator + parallel workers) and
     /// serve the swarm dashboard (spec 08).
     Swarm { task: String },
+    /// Agentic, multi-turn, resumable session with the live TUI: like `run`, but
+    /// drops back to a `you ▸` prompt instead of exiting, so follow-ups reuse the
+    /// same process. `--session-id` resumes a prior session's log. `task` is the
+    /// first turn's instruction when given on the command line; `None` means go
+    /// straight to the interactive prompt (bare `smart-coder agent`).
+    Agent { task: Option<String> },
     /// Run the staged planning workflow (specs→…→work decomposition) on a task,
     /// writing the plan artifacts to `specs/<slug>/` (spec 09). When
     /// `interactive` is set, halt at each phase boundary for a human
@@ -298,4 +304,8 @@ pub struct Cli {
     /// per-run secret from the URL, which is friction for a local read-only
     /// audit. Never defaulted on — a caller has to ask.
     pub no_token: bool,
+    /// `agent` session id (`--session-id`): resumes `<workspace>/.smart-coder/sessions/<id>.jsonl`
+    /// if it already exists, else starts a new session under that id. `None` means `agent`
+    /// mints a fresh id itself (same scheme as a `run`'s default session log).
+    pub session_id: Option<String>,
 }

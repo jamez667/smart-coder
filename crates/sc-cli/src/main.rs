@@ -44,6 +44,7 @@ fn main() -> ExitCode {
         Command::ComplyEval { models } => cmd::comply::comply_eval(&cli, models.clone()),
         Command::ComplyExport { out } => cmd::comply::comply_export(out.clone()),
         Command::Swarm { task } => cmd::swarm::swarm_task(&cli, task.clone()),
+        Command::Agent { task } => cmd::agent::run_agent_cmd(&cli, task.clone()),
         Command::Plan { task, interactive } => {
             cmd::plan::plan_task(&cli, task.clone(), *interactive)
         }

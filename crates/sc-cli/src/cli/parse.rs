@@ -55,6 +55,7 @@ impl Cli {
         let mut cli_render = false;
         let mut port: u16 = 8177;
         let mut no_token = false;
+        let mut session_id: Option<String> = None;
 
         // Collected rather than lazily mapped so a greedy subcommand can hand back
         // the flags it did not own and have them re-enter this same loop.
@@ -197,10 +198,13 @@ impl Cli {
                     command = Some(Command::Replay { session });
                 }
                 // `run`/`serve`/`swarm`/`plan <task...>`: the rest forms the task + flags.
-                "run" | "serve" | "swarm" | "plan" | "staged" if command.is_none() => {
+                // `agent` is the one exception to "task required": bare `smart-coder
+                // agent` is valid (no first turn — go straight to the interactive
+                // prompt), so its task is optional rather than a parse error.
+                "run" | "serve" | "swarm" | "plan" | "staged" | "agent" if command.is_none() => {
                     let kind = arg.clone();
                     let rest: Vec<String> = it.by_ref().collect();
-                    if rest.is_empty() {
+                    if rest.is_empty() && kind != "agent" {
                         return Err(DcError::Eval(format!(
                             "{kind} requires a task, e.g. `smart-coder {kind} \"add a test\"`"
                         )));
@@ -216,8 +220,18 @@ impl Cli {
                             task: parsed.task,
                             interactive: parsed.interactive,
                         },
+                        "agent" => Command::Agent {
+                            task: if parsed.task.trim().is_empty() {
+                                None
+                            } else {
+                                Some(parsed.task)
+                            },
+                        },
                         _ => Command::Run { task: parsed.task },
                     });
+                    if parsed.session_id.is_some() {
+                        session_id = parsed.session_id;
+                    }
                     if parsed.verify.is_some() {
                         verify_command = parsed.verify;
                     }
@@ -392,6 +406,13 @@ impl Cli {
                         DcError::Eval("--log requires a path argument".to_string())
                     })?);
                 }
+                // `agent` only, but accepted here (like `--log`) so it works whether it
+                // appears before or after the subcommand/task words.
+                "--session-id" => {
+                    session_id = Some(it.next().ok_or_else(|| {
+                        DcError::Eval("--session-id requires an id argument".to_string())
+                    })?);
+                }
                 "--yolo" => yolo = true,
                 "--allow" => {
                     allow.push(it.next().ok_or_else(|| {
@@ -493,6 +514,7 @@ impl Cli {
             cli: cli_render,
             port,
             no_token,
+            session_id,
         })
     }
 }
@@ -543,6 +565,8 @@ struct RunArgs {
     json: bool,
     /// `--log <path>` — override the session-log destination.
     log: Option<String>,
+    /// `--session-id <id>` — `agent` only: resume/continue this session id.
+    session_id: Option<String>,
     /// `--yolo` — pre-approve all shell commands.
     yolo: bool,
     /// `--allow <prefix>` (repeatable) — shell-command prefixes to auto-approve.
@@ -584,6 +608,7 @@ fn split_run_args(args: Vec<String>) -> Result<RunArgs> {
     let mut tool_calling = None;
     let mut json = false;
     let mut log = None;
+    let mut session_id = None;
     let mut yolo = false;
     let mut allow: Vec<String> = Vec::new();
     let mut dry_run = false;
@@ -655,6 +680,7 @@ fn split_run_args(args: Vec<String>) -> Result<RunArgs> {
             "--no-think" => no_think = true,
             "--json" => json = true,
             "--log" => log = Some(need(&mut it, "--log")?),
+            "--session-id" => session_id = Some(need(&mut it, "--session-id")?),
             "--yolo" => yolo = true,
             "--allow" => allow.push(need(&mut it, "--allow")?),
             "--dry-run" => dry_run = true,
@@ -708,6 +734,7 @@ fn split_run_args(args: Vec<String>) -> Result<RunArgs> {
         tool_calling,
         json,
         log,
+        session_id,
         yolo,
         allow,
         dry_run,

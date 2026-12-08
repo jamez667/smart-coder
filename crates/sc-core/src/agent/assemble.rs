@@ -35,10 +35,16 @@ pub(super) fn assemble_segments(
 ) -> (Vec<Segment>, Vec<String>) {
     // Assemble the budgeted, zoned prompt (spec 05). The plan rides in the
     // retrieved zone as compact structured state (spec 05).
-    let mut segments = vec![
-        Segment::system(Zone::System, system.to_string()),
-        Segment::user(Zone::TaskAnchor, instruction.to_string()),
-    ];
+    let mut segments = vec![Segment::system(Zone::System, system.to_string())];
+    // A resumed `smart-coder agent` session's prior turns, folded in as one more
+    // segment before the current task (spec: `agent --session-id`). Reuses
+    // `Zone::HistorySummary` — the same zone the in-loop compaction summary below
+    // uses, and the lowest-priority (first-evicted, last-laid-out) zone, which
+    // fits: it is useful orientation, not the task itself.
+    if let Some(prior) = cfg.prior_conversation.as_ref().filter(|s| !s.is_empty()) {
+        segments.push(Segment::user(Zone::HistorySummary, prior.clone()));
+    }
+    segments.push(Segment::user(Zone::TaskAnchor, instruction.to_string()));
     // Only a plan WITH steps earns a segment; an empty plan must add nothing, or a
     // placeholder rides in the prompt every turn for no information.
     if !plan.is_empty() {
@@ -141,6 +147,50 @@ mod tests {
         );
         assert_eq!(with.len(), without.len() + 1);
         assert!(with.iter().any(|s| s.text.starts_with("plan:")));
+        let _ = std::fs::remove_dir_all(&ws);
+    }
+
+    #[test]
+    fn prior_conversation_is_assembled_in_when_set_and_absent_when_not() {
+        let ws = temp_dir("prior-conv-seg");
+        let registry = sc_tools::default_registry();
+
+        let cfg_none = AgentConfig::default();
+        let stable = StableContext::new(&ws, &cfg_none, &registry, "task", String::new());
+        let (without, _) = assemble_segments(
+            &cfg_none,
+            "task",
+            "system",
+            &stable,
+            &PlanState::default(),
+            &[],
+            &RecentWindow::default(),
+        );
+        let joined_without: String = without.iter().map(|s| s.text.clone()).collect();
+        assert!(
+            !joined_without.contains("you asked: earlier thing"),
+            "no prior_conversation set, nothing resumed should appear"
+        );
+
+        let cfg_some = AgentConfig {
+            prior_conversation: Some("you asked: earlier thing -> result: did it".to_string()),
+            ..AgentConfig::default()
+        };
+        let (with, _) = assemble_segments(
+            &cfg_some,
+            "task",
+            "system",
+            &stable,
+            &PlanState::default(),
+            &[],
+            &RecentWindow::default(),
+        );
+        let joined_with: String = with.iter().map(|s| s.text.clone()).collect();
+        assert!(
+            joined_with.contains("you asked: earlier thing"),
+            "prior_conversation text must be folded into the assembled segments"
+        );
+        assert_eq!(with.len(), without.len() + 1);
         let _ = std::fs::remove_dir_all(&ws);
     }
 }
