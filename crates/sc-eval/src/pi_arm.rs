@@ -193,6 +193,12 @@ impl Solver for PiSolver {
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::piped());
+        // Its own process group, so `kill_tree` reaches the bash tool's children.
+        #[cfg(unix)]
+        {
+            use std::os::unix::process::CommandExt;
+            cmd.process_group(0);
+        }
         let mut child = cmd
             .spawn()
             .map_err(|e| DcError::Eval(format!("spawning pi ({}): {e}", self.pi_bin.display())))?;
@@ -377,16 +383,19 @@ fn kill_tree(child: &mut Child) {
 
     #[cfg(unix)]
     {
-        let _ = Command::new("kill")
-            .args(["-9", &format!("-{pid}")])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
-        let _ = Command::new("kill")
-            .args(["-9", &pid.to_string()])
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status();
+        // The syscall, as in `sc-verify`: procps-ng 4.0.4 parses `kill -9 -<pid>` as
+        // kill(-1, SIGKILL) -- every process the user owns. The group exists because
+        // `solve` spawns with `process_group(0)`. pid <= 1 would negate to "my group"
+        // or "everyone"; a real child is neither.
+        if let Ok(pid) = i32::try_from(pid) {
+            if pid > 1 {
+                // SAFETY: `kill` has no memory-safety preconditions.
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                    libc::kill(pid, libc::SIGKILL);
+                }
+            }
+        }
     }
 
     let _ = child.kill();

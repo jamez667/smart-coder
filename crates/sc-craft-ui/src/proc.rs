@@ -41,26 +41,49 @@ pub fn git() -> Command {
 /// process-group signal, so the tree walk is `taskkill /T`; elsewhere the negative pid signals
 /// the process group.
 ///
+/// **The child must have been spawned through [`own_process_group`].** A group signal names
+/// a group, and `spawn` leaves the child in the parent's group, so without it the signal
+/// reaches no one and the whole tree survives.
+///
+/// **The syscall, not `/usr/bin/kill`.** procps-ng 4.0.4 (Ubuntu 24.04) parses
+/// `kill -TERM -<pid>` as `kill(-1, SIGTERM)` -- every process the user owns, the editor and
+/// the login session included. Verified with strace. (`kill -s TERM -- -<pid>` parses
+/// correctly, but the syscall cannot be misparsed at all.)
+///
 /// Best-effort and non-blocking: the child is already being waited on by its caller, and the
 /// resulting stream close delivers the normal exit path.
 pub fn kill_tree(pid: u32) {
     #[cfg(windows)]
-    let mut cmd = {
-        let mut c = command("taskkill");
-        c.args(["/PID", &pid.to_string(), "/T", "/F"]);
-        c
-    };
-    #[cfg(not(windows))]
-    let mut cmd = {
-        let mut c = command("kill");
-        // The NEGATIVE pid is the process group — the POSIX equivalent of `/T`.
-        c.args(["-TERM", &format!("-{pid}")]);
-        c
-    };
-    let _ = cmd
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn();
+    {
+        let _ = command("taskkill")
+            .args(["/PID", &pid.to_string(), "/T", "/F"])
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .spawn();
+    }
+    #[cfg(unix)]
+    {
+        // pid 0 or 1 would negate to "my own group" or "everyone"; a real child is neither.
+        let Ok(pid) = i32::try_from(pid) else { return };
+        if pid > 1 {
+            // SAFETY: `kill` has no memory-safety preconditions.
+            unsafe {
+                libc::kill(-pid, libc::SIGTERM);
+            }
+        }
+    }
+}
+
+/// Put the child about to be spawned in a process group of its own, led by itself, so
+/// [`kill_tree`] can reach everything it spawns. A no-op on Windows, where `taskkill /T`
+/// walks the tree instead.
+pub fn own_process_group(cmd: &mut Command) -> &mut Command {
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        cmd.process_group(0);
+    }
+    cmd
 }
 
 /// Open a local file in the user's default application (the browser, for HTML).
@@ -84,5 +107,67 @@ pub fn open_path(path: &std::path::Path) -> std::io::Result<()> {
     {
         command("xdg-open").arg(path).spawn()?;
         Ok(())
+    }
+}
+
+#[cfg(all(test, target_os = "linux"))]
+mod tests {
+    use super::*;
+    use std::io::BufRead;
+    use std::process::Stdio;
+    use std::time::{Duration, Instant};
+
+    /// Gone, or a zombie nobody has reaped yet: either way, no longer running.
+    fn is_running(pid: u32) -> bool {
+        match std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+            // The state follows the parenthesised command name.
+            Ok(stat) => !stat
+                .rsplit_once(") ")
+                .is_some_and(|(_, rest)| rest.starts_with('Z')),
+            Err(_) => false,
+        }
+    }
+
+    /// `kill_tree` reaches a grandchild, and the caller (this test) survives it.
+    ///
+    /// Both halves are the regression: before `own_process_group`, the group signal named
+    /// a group that did not exist and the grandchild survived; before the syscall,
+    /// `/usr/bin/kill -TERM -<pid>` was parsed by procps-ng 4.0.4 as kill(-1, SIGTERM)
+    /// and the test binary died with everything else the user owned.
+    #[test]
+    fn kill_tree_reaches_the_grandchild_and_nothing_else() {
+        let mut cmd = command("sh");
+        cmd.args(["-c", "sleep 30 & echo $!; wait"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped());
+        own_process_group(&mut cmd);
+        let mut child = cmd.spawn().expect("spawn sh");
+
+        let mut line = String::new();
+        std::io::BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let grandchild: u32 = line.trim().parse().expect("grandchild pid");
+        assert!(is_running(grandchild));
+
+        kill_tree(child.id());
+        let _ = child.wait();
+
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while is_running(grandchild) {
+            assert!(
+                Instant::now() < deadline,
+                "the grandchild (pid {grandchild}) survived kill_tree"
+            );
+            std::thread::sleep(Duration::from_millis(20));
+        }
+    }
+
+    #[test]
+    fn kill_tree_refuses_the_pids_that_mean_everyone() {
+        // kill(-1) is every process the user owns and kill(-0) is our own group. Reaching
+        // the end of this test is the assertion.
+        kill_tree(0);
+        kill_tree(1);
     }
 }

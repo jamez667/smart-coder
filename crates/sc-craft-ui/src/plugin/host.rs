@@ -94,23 +94,26 @@ impl Plugin {
     /// drained — the handshake is asynchronous like everything else, because blocking
     /// startup on a child process is how an editor takes four seconds to open.
     pub fn spawn(plugin: &Discovered) -> Result<Self, String> {
-        let mut child = crate::proc::command(&plugin.command)
-            .args(&plugin.args)
-            .current_dir(&plugin.dir)
-            .stdin(std::process::Stdio::piped())
-            .stdout(std::process::Stdio::piped())
-            .stderr(std::process::Stdio::piped())
-            .spawn()
-            .map_err(|e| {
-                // "Not installed" is a thing the user can fix and every other spawn
-                // failure is not, so they are not the same message. The Claude driver
-                // makes exactly this distinction, for exactly this reason.
-                if e.kind() == std::io::ErrorKind::NotFound {
-                    format!("{} was not found", plugin.command.display())
-                } else {
-                    format!("could not start {}: {e}", plugin.command.display())
-                }
-            })?;
+        // Its own process group, so `shutdown`/`drop` can kill the plugin's tree.
+        let mut child = crate::proc::own_process_group(
+            crate::proc::command(&plugin.command)
+                .args(&plugin.args)
+                .current_dir(&plugin.dir)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .stderr(std::process::Stdio::piped()),
+        )
+        .spawn()
+        .map_err(|e| {
+            // "Not installed" is a thing the user can fix and every other spawn
+            // failure is not, so they are not the same message. The Claude driver
+            // makes exactly this distinction, for exactly this reason.
+            if e.kind() == std::io::ErrorKind::NotFound {
+                format!("{} was not found", plugin.command.display())
+            } else {
+                format!("could not start {}: {e}", plugin.command.display())
+            }
+        })?;
 
         let stdout = child
             .stdout
@@ -389,12 +392,13 @@ mod tests {
     /// Spawns a real child, because `Plugin` owns one and there is no way around it —
     /// but the cheapest possible one, and **reaped before returning**.
     ///
-    /// The reap is not tidiness, it is required. [`Plugin::drop`] calls
-    /// `proc::kill_tree` for a child that is still running, and on Unix that signals the
-    /// **process group** with `kill -TERM -<pid>`. A test binary shares its group with
-    /// the children it spawns, so a live child at drop time takes the whole test harness
-    /// down with SIGTERM — the suite dies mid-run with exit 143 and no failing test.
-    /// Correct in the app, where a plugin is not in the harness's group; fatal here.
+    /// The reap keeps `drop` on its already-exited path, so these queue tests never
+    /// signal anything. History: the suite used to die mid-run with exit 143 and no
+    /// failing test when a child was still live at drop. That was blamed on the test
+    /// binary sharing a process group with the child, but the real cause was
+    /// `/usr/bin/kill -TERM -<pid>`, which procps-ng 4.0.4 runs as kill(-1, SIGTERM):
+    /// every process the user owns. `kill_tree` now uses the syscall, and the plugin
+    /// gets a group of its own (`proc::own_process_group`).
     fn reaped_plugin() -> Option<Plugin> {
         // `cmd /c exit` on Windows, `true` elsewhere: present everywhere, exits at once.
         let (command, args) = if cfg!(windows) {

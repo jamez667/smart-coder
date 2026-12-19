@@ -15,3 +15,9 @@ path = "src/main.rs"
 # pipe; linking the host would be both impossible and the wrong shape.
 sc-plugin-proto = { path = "../sc-plugin-proto" }
 serde_json = { workspace = true }
+
+# The cancel kill signals the process group with the syscall, not `/usr/bin/kill`:
+# procps-ng 4.0.4 turns `kill -9 -<pid>` into kill(-1, SIGKILL) -- every process the
+# user owns.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

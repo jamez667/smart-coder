@@ -62,13 +62,21 @@ impl Run {
         let pid_thread = pid.clone();
 
         std::thread::spawn(move || {
-            let mut child = match std::process::Command::new("claude")
-                .args(&argv)
+            let mut cmd = std::process::Command::new("claude");
+            cmd.args(&argv)
                 .current_dir(&ws)
+                // NOT inherited: this plugin's own stdin is the host's protocol pipe, and
+                // `claude -p` reads a non-terminal stdin as extra input.
+                .stdin(std::process::Stdio::null())
                 .stdout(std::process::Stdio::piped())
-                .stderr(std::process::Stdio::piped())
-                .spawn()
+                .stderr(std::process::Stdio::piped());
+            // Its own process group, so `cancel` can kill claude's whole tree.
+            #[cfg(unix)]
             {
+                use std::os::unix::process::CommandExt;
+                cmd.process_group(0);
+            }
+            let mut child = match cmd.spawn() {
                 Ok(c) => c,
                 Err(e) => {
                     // "Not installed" is a thing the user can fix, and every other spawn
@@ -173,11 +181,19 @@ fn kill(pid: u32) {
             .args(["/PID", &pid.to_string(), "/T", "/F"])
             .output();
     }
-    #[cfg(not(windows))]
+    #[cfg(unix)]
     {
-        // The negative pid signals the process GROUP.
-        let _ = std::process::Command::new("kill")
-            .args(["-9", &format!("-{pid}")])
-            .output();
+        // The negative pid signals the process GROUP, which exists because `start`
+        // spawns with `process_group(0)`. The syscall, not `/usr/bin/kill`: procps-ng
+        // 4.0.4 parses `kill -9 -<pid>` as kill(-1, SIGKILL) -- every process the user
+        // owns. pid <= 1 would negate to "my group" or "everyone"; a real child is neither.
+        if let Ok(pid) = i32::try_from(pid) {
+            if pid > 1 {
+                // SAFETY: `kill` has no memory-safety preconditions.
+                unsafe {
+                    libc::kill(-pid, libc::SIGKILL);
+                }
+            }
+        }
     }
 }

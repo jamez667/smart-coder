@@ -399,8 +399,8 @@ fn run_git_net_op(
     use std::process::Stdio;
     use std::sync::atomic::Ordering;
 
-    let mut child = match sc_win::proc::git()
-        .arg("-C")
+    let mut cmd = sc_win::proc::git();
+    cmd.arg("-C")
         .arg(root)
         .args(args)
         // An inherited stdin is how a credential prompt wedges the op forever with nothing on
@@ -408,9 +408,10 @@ fn run_git_net_op(
         // with "could not read Username" instead, which is a message we can actually show.
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()
-    {
+        .stderr(Stdio::piped());
+    // Its own process group, so cancel's `kill_tree` reaches the `ssh` grandchild.
+    sc_win::proc::own_process_group(&mut cmd);
+    let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => return (false, e.to_string()),
     };

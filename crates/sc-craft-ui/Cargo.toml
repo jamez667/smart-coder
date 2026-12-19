@@ -28,3 +28,9 @@ sc-editor = { path = "../sc-editor" }
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 rfd = "0.17"
 serde_json = { workspace = true }
+
+# `proc::kill_tree` signals the process group with the syscall, not `/usr/bin/kill`:
+# procps-ng 4.0.4 turns `kill -TERM -<pid>` into kill(-1, SIGTERM) -- every process
+# the user owns.
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

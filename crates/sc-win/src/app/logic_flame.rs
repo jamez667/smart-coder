@@ -208,11 +208,15 @@ fn run_record(
     use std::io::Read;
     use std::process::Stdio;
 
-    let mut child = sc_win::proc::command(&cmd.program)
+    let mut command = sc_win::proc::command(&cmd.program);
+    command
         .args(&cmd.args)
         .current_dir(root)
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
+        .stderr(Stdio::piped());
+    // Its own process group, so cancel's `kill_tree` reaches `cargo` and the profiled binary.
+    sc_win::proc::own_process_group(&mut command);
+    let mut child = command
         .spawn()
         // "Couldn't launch the profiler" and "your program crashed" have entirely different
         // fixes, so they get different messages.
