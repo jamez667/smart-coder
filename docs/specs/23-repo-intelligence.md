@@ -1,4 +1,6 @@
 # 23 — Repo intelligence
+Status: Done — Walker, persistent index, BM25 search, trace resolver, health report, sc-cargo, CLI, and retrieval eval all implemented as specified.
+Updated: 2026-09-13
 
 ## Principle
 

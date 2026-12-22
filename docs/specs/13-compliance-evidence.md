@@ -1,4 +1,6 @@
 # 13 — Compliance evidence
+Status: Done — Full engine/pack/collector/aggregation/status-lattice/SARIF pipeline implemented exactly as specified, plus more packs than named.
+Updated: 2026-08-30
 
 ## Principle
 

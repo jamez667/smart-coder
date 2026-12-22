@@ -1,4 +1,6 @@
 # 05 — Context management
+Status: Done — Zoned budget, eviction/priority, PageRank repo map, prefix stability, and tokenizer accounting all implemented and tested.
+Updated: 2026-09-11
 
 ## Why this is the most important component
 

@@ -1,4 +1,6 @@
 # 07 — Roadmap & milestones
+Status: Partial — M0–M5, M7–M9, M12 solid and tested; M6 adaptive ceremony, M10 hosted-server drafting, M11 multi-model/desktop review surface unbuilt.
+Updated: 2026-12-22
 
 The roadmap is sequenced so that the **hardest small-model risks are de-risked
 first**: getting valid tool calls out of a tiny model, and keeping its context
@@ -446,8 +448,10 @@ deterministic and model-free, which is what lets it run every time.
   dozens, and the spec's own "a noisy check gets `--no-verify`'d" warning decides
   it. Whole-token matching only, so "run tests, iterate" does not govern a crate
   by accident.
-- ✅ **`smart-coder trace [--check] [--json]`**, gated in **both** `scripts/check.sh`
-  and `scripts/check.ps1`. `--check` fails on `BROKEN`/`STALE` only.
+- ✅ **`smart-coder trace [--check] [--json]`**, gated in `scripts/check.ps1`
+  (`scripts/check.sh` excludes `sc-trace`; CI covers it one-crate-at-a-time
+  instead — see `AGENTS.md`'s Commands section). `--check` fails on
+  `BROKEN`/`STALE` only.
 - **Exit criteria:** ✅ every anchor in `docs/specs/` resolves (0 broken, 0 stale,
   0 unknown); breaking one fails the gate with a message naming the file, line and
   reason; a dead array slot is caught whatever the spec claims. The tool checks

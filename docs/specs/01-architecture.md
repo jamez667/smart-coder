@@ -1,4 +1,6 @@
 # 01 — Architecture
+Status: Done — Crate layout, event stream, Orchestrator/Context/Tools/Model Gateway all match; wall-clock/tool-call budgets aren't distinct types.
+Updated: 2026-07-25
 
 ## High-level shape
 

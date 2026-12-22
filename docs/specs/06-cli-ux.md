@@ -1,4 +1,6 @@
 # 06 — CLI & UX
+Status: Partial — Invocation modes, event stream, plan/queue checkpoints, --verbose/--json/--dry-run built; interactive confirm prompt and .smart-coder.toml config not.
+Updated: 2026-09-11
 
 ## Scope
 

@@ -1,4 +1,6 @@
 # 10 — Prior art & references
+Status: Done — Descriptive reference doc; the techniques it cites (repo map, event stream, grammar decoding) are genuinely present in the code it points to.
+Updated: 2026-07-17
 
 `smart-coder` is not inventing the agentic-coding wheel. This doc records the
 systems and techniques we deliberately borrow from, what we take from each, and

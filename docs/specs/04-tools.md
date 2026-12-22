@@ -1,4 +1,6 @@
 # 04 — Tools
+Status: Partial — Read/edit/exec/meta tools, registries, schema validation, permission gate, frozen-test deny built; git_status/git_diff/git_commit never implemented.
+Updated: 2026-09-08
 
 ## Principle
 

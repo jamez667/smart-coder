@@ -1,4 +1,42 @@
 # 22 — Claude Code as a run kind
+Status: Partial — Claude Code runs and streams a feed, but shipped as a standalone subprocess plugin (spec 25), not the RunKind/PanelKind/UiEvent design this spec describes.
+Updated: 2026-12-22
+
+> **Superseded in mechanism, not in principle.** This spec was written before
+> [25](25-plugins.md) existed, and proposed wiring Claude Code in as an eighth
+> `RunKind` inside `sc-plugin-agent`'s `Session`, with its own `PanelKind::Claude`
+> and a translation into `sc_core::UiEvent`. None of that shipped. What shipped is
+> `sc-plugin-claude` <!--@ crates/sc-plugin-claude/src/main.rs -->, a subprocess
+> plugin speaking the generic protocol spec 25 defines — the same seam any other
+> plugin uses, with no privileged channel.
+>
+> Concretely: it is **two** declarative panels (`feed`, `options`), not one, and
+> the options panel is where model/permission-mode/resume/tool-restriction
+> settings live rather than in a single combined view. The event mapping emits a
+> plugin-local four-variant `Event` enum <!--@ crates/sc-plugin-claude/src/stream.rs -->
+> and pushes `panel-content` down the plugin pipe, not `UiEvent` down an in-process
+> channel — in the migrating crate's own words, *"What was `UiEvent` down a
+> channel is now `panel-content` down a pipe."* It requests no buffer-read or
+> buffer-edit capability at all: Claude Code does its own file editing, and the
+> host only ever hands it the workspace path.
+>
+> **Still current:** the Principle, the non-goal amendment, the reasoning in "Why
+> a `RunKind`, not a `ModelBackend`" (Claude Code is still a complete agent that
+> cannot be wired behind a single-turn completion seam — only the name of the
+> seam it *does* use changed), the delegated-vs-routed approvals posture, and the
+> refusal in Craft mode (now structural: `smart-coder-crafter` loads no plugins at
+> all, rather than a `cfg.craft()` predicate checked at a call site — the same
+> shift [21](21-craft-mode.md) describes for the rest of the app).
+>
+> **Historical, describing a design replaced by spec 25's plugin host:** "The
+> transport" (spawning happens inside the plugin's own subprocess, not from
+> `sc-craft-ui`/`sc-win` via `proc::command`), "Mapping to `UiEvent`", "Where it
+> lives: a panel, not a button", and the `cfg.craft()` mechanics under "Craft
+> mode". They are kept because the constraints they worked through — a stream
+> that must not die on an unparseable line, cancellation needing a real kill
+> rather than a cooperative flag, a run needing somewhere to appear — are the same
+> constraints the plugin satisfies today, just through spec 25's machinery
+> instead of `sc-plugin-agent`'s.
 
 ## Principle
 
@@ -354,8 +392,12 @@ Per [11](11-testing-and-tdd.md), the assertion is the specification:
 
 - Amends the first non-goal of [00](00-overview.md), narrowly — see the Principle.
 - The seam it deliberately does *not* use is `ModelBackend` ([02](02-model-backends.md)).
-- The event vocabulary is [03](03-agent-loop.md)'s, reused unchanged.
+- The event vocabulary was [03](03-agent-loop.md)'s; the shipped plugin has its own
+  smaller one instead — see the superseded-mechanism note above.
 - Craft mode's refusal rule and the detect-then-offer pattern are [21](21-craft-mode.md).
 - Approvals route through the confirmation path of [09](09-workflow-and-checkpoints.md).
 - The run appears on the phone through the mirror ([20](20-remote-review.md)) with
   no extra work, because it rides the same event channel.
+- [25](25-plugins.md) is the mechanism this actually shipped on: the subprocess
+  transport, the declarative panel protocol, and the capability negotiation that
+  let Claude Code request none of buffer-read or buffer-edit.

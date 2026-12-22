@@ -1,4 +1,6 @@
 # 25 — Plugins: the agent becomes something the IDE loads
+Status: Partial — Protocol/host and 3 real plugins shipped, in-process agent already removed from sc-win; only the Git Blame proving plugin and single-binary step are missing.
+Updated: 2026-11-29
 
 ## Principle
 

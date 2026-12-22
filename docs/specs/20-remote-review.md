@@ -1,4 +1,6 @@
 # 20 — Remote review & approval
+Status: Partial — Queue/artifact page, digest-bound accept, CSP, and provenance timestamps built; the two-step restate-and-confirm page was removed in favour of a one-post accept that carries the digest the client already holds.
+Updated: 2026-12-22
 
 ## Principle
 
@@ -70,12 +72,12 @@ Four concrete commitments, each aimed at the failure above:
   model's own output. A summary of an artifact is a second artifact nobody
   verified, and approving it means approving something the developer did not read.
 
-  ✅ **Held**, and it survives the two-step below: the confirmation restates the
-  artifact's opening and closing lines **verbatim**, naming how many it omitted —
-  it never paraphrases. The decision now completes on a second page, so "approval
-  below it" is true of the first step; the artifact is still the only thing the
-  reviewer is shown.
-- **Approve is a deliberate two-step action, taken below the full artifact.**
+  ✅ **Held, and simpler than it was:** the two-step confirmation page that used
+  to restate the artifact's opening and closing lines is gone — the single page
+  now renders the whole artifact, nothing elided, and the decision completes in
+  that same view. There is no second page for "approval below it" to be true of
+  separately; the artifact is still the only thing the reviewer is shown.
+- **Approve is a deliberate action, taken below the full artifact.**
 
   ⚠️ **This bullet previously read "Approve is not reachable without scrolling to
   the end … reaching the bottom is the minimum evidence that the page was seen."
@@ -93,13 +95,14 @@ Four concrete commitments, each aimed at the failure above:
   - The decision controls sit after the *close* of the artifact block, so on a
     phone they are physically below it. Asserted as an invariant, anchored on the
     closing tag — "after the opening tag" would pass with the buttons mid-document.
-  - Approving requires confirming against a page that **restates** what is being
-    approved — the artifact's opening and closing lines verbatim, never a summary,
-    because a summary is a second artifact nobody verified.
-  - The confirmation **binds the approval to the exact bytes displayed**, by
-    carrying a digest that `Store::approve`
-    <!--@ crates/sc-server/src/store.rs --> re-checks. This is the part that earns the second step: it is not ceremony but
-    a real guarantee, and it closes a race described below.
+  - Accepting posts the digest of the spec **as rendered on this page**
+    <!--@ web/src/Review.tsx -->, carried in the one request rather than restated
+    on a second page — the client already holds what it rendered, so there is
+    nothing a confirmation page would show that this page has not already shown.
+  - The accept **binds to the exact bytes displayed**, by carrying that digest to
+    `Store::accept`
+    <!--@ crates/sc-server/src/store.rs --> for re-checking. This is the part that earns keeping the mechanism: it is not
+    ceremony but a real guarantee, and it closes a race described below.
   - A **visible** "skip to the decision" link. Counter-intuitive and deliberate:
     hiding the bypass does not remove it — flicking is the bypass, always
     available — it only lets the system believe nobody took one.
@@ -123,32 +126,39 @@ Stated plainly, because each one is a claim that would otherwise be made falsely
 1. **Evidence of deliberate action, not evidence of reading.** See above. This is
    the ceiling for any surface, not a shortfall of this one.
 2. **Approve remains cheaper than send-back.** Send-back requires typing a
-   non-empty note, enforced server-side; approve requires two taps. The asymmetry
-   runs the *wrong way* relative to this spec's aim. It is accepted because
-   send-back's friction is **productive** — the note grounds the redraft — whereas
-   manufactured approve-friction would be pure tax, and a tax people learn to pay
-   without thinking is exactly the reflex this spec exists to prevent.
-3. **A long artifact's elided middle is never re-shown.** The confirmation restates
-   both ends and names how many lines it omitted. The defence is this spec's own
-   premise — "short by construction" — which is an *assumption about model output,
-   not an enforced bound*. If drafted specs start running long, that premise should
-   be revisited rather than quietly relied upon.
+   non-empty note, enforced server-side; approve requires one tap. The asymmetry
+   runs the *wrong way* relative to this spec's aim, and dropping the second step
+   made it sharper rather than narrower. It is accepted because send-back's
+   friction is **productive** — the note grounds the redraft — whereas manufactured
+   approve-friction would be pure tax, and a tax people learn to pay without
+   thinking is exactly the reflex this spec exists to prevent.
+3. **A long artifact is rendered in full, with nothing capped.** The confirmation
+   page that used to elide a long middle and restate both ends is gone along with
+   the elision itself — the one page now shows everything. The defence is still
+   this spec's own premise — "short by construction" — which is an *assumption
+   about model output, not an enforced bound*. If drafted specs start running
+   long, a reviewer now scrolls past all of it rather than being shown a
+   trimmed middle, and that premise should be revisited rather than quietly
+   relied upon.
 4. **Nothing prevents approving without loading the page at all.** The committing
-   route is reachable directly with a credential; the two-step makes that two
-   requests instead of one. **The gate is against thoughtlessness, never against
-   intent** — a developer determined to rubber-stamp their own queue can, and no
-   design here should pretend otherwise.
+   route is reachable directly with a credential, carrying a guessed or copied
+   digest; dropping the second step removed a request from the honest path, not
+   from this one. **The gate is against thoughtlessness, never against intent** —
+   a developer determined to rubber-stamp their own queue can, and no design here
+   should pretend otherwise.
 
 ### The race this closed
 
-Before the digest binding, `approve` settled whatever text was on disk when the
-request landed. A reviewer reading a spec on a train, while the daemon pushed a
-redraft, would approve the *new* text on the strength of having read the *old*.
-Consent was attached to an id rather than to bytes.
+Before the digest binding, `accept` (then named `approve`
+<!--@ crates/sc-server/src/store.rs --> — the verb was renamed because the web
+surface never ran anything an "approval" would imply building) settled whatever
+text was on disk when the request landed. A reviewer reading a spec on a train,
+while the daemon pushed a redraft, would accept the *new* text on the strength of
+having read the *old*. Consent was attached to an id rather than to bytes.
 
 This was a live defect in the shipped server, found while implementing this spec
-and fixed by the same mechanism — which is the argument for the second step being
-worth its cost.
+and fixed by the same mechanism — which is the argument for carrying the digest
+at all, two-step page or not.
 
 The check lives in the store rather than the route, so every caller of *this
 server's* store gets it. **The CLI and desktop gates do not inherit it**: they
@@ -158,7 +168,7 @@ binding at all. The same race is therefore still open on those surfaces, and
 closing it there is separate work — worth doing, because a desktop reviewer
 reading while `queue serve` redrafts is in exactly the same position.
 
-**The binding covers approve alone.** Send-back and discard carry no digest and
+**The binding covers accept alone.** Send-back and discard carry no digest and
 act on whatever is current. That asymmetry is deliberate rather than an oversight:
 neither one signs off text, and a note aimed at a superseded draft still grounds
 the redraft usefully. But it means the race is closed for *consent*, not for every

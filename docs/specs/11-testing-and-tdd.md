@@ -1,4 +1,6 @@
 # 11 — Testing & TDD
+Status: Partial — Red-first, frozen contract tests, finish-judge, and ladder-ab/rungs built; coverage-floor and special-casing-detection heuristics not started.
+Updated: 2026-11-29
 
 ## Principle
 

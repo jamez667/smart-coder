@@ -1,4 +1,6 @@
 # 12 — Platform clients (Windows, Android)
+Status: Done — Windows (sc-win) and Android (sc-android/JNI) clients, remote mirror, and message classification all match the spec.
+Updated: 2026-11-29
 
 ## Principle
 

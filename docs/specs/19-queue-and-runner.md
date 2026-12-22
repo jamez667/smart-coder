@@ -1,4 +1,6 @@
 # 19 — The queue & the background runner
+Status: Partial — Daemon queue/lease/preflight/resume built; runner is spec-only (Phase 1), not the 5-phase pipeline the spec diagrams.
+Updated: 2026-09-13
 
 ## Principle
 

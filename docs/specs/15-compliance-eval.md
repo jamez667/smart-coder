@@ -1,4 +1,6 @@
 # 15 — Compliance drafting eval
+Status: Done — 12-control suite (5/2/5 split), 4-verdict asymmetric scoring, dishonest-first reporting, and --author-model CLI all present.
+Updated: 2026-07-25
 
 ## Principle
 

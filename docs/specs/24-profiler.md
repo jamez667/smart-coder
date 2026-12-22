@@ -1,4 +1,6 @@
 # 24 — The profiler: a flame graph in the editor
+Status: Done — Parser, recorder, panel, canvas, and the profile_hotspots tool all match the spec exactly, including exclusions and limits.
+Updated: 2026-09-12
 
 ## Principle
 

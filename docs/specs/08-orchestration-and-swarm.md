@@ -1,4 +1,6 @@
 # 08 — Orchestration & the worker swarm
+Status: Partial — Task board/DAG, subtask-retry loop, verification gates built; worker-as-agent-loop, git worktrees, lease fallback, worker roles not built.
+Updated: 2026-07-30
 
 ## Principle
 

@@ -1,4 +1,6 @@
 # 29 — Diagnostic sources, and the events a plugin never receives
+Status: Done — All 3 parts built: keyed DiagnosticSource store, PublishDiagnostics wired/bounded/safe_join'd, subscriptions enforced, version range fixed.
+Updated: 2026-09-22
 
 ## Principle
 

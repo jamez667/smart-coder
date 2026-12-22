@@ -1,4 +1,6 @@
 # 02 — Model backends & abstraction
+Status: Partial — ModelBackend/Capabilities/GBNF/tokenizer caching built; tiered [profile]/[tiers] config and separate Ollama/llama.cpp adapters not built.
+Updated: 2026-12-22
 
 ## Goal
 
@@ -100,18 +102,17 @@ schema paths matter most for models that lack it.
 
 Backends and models are selected by config (file + CLI flags + env), not code.
 
-```toml
-# ~/.config/smart-coder/config.toml  (illustrative)
-[model]
-backend = "ollama"            # ollama | openai | llamacpp
-model   = "gemma4:e4b"
-context_tokens = 8192         # override / cap the window we actually use
-temperature = 0.2
-seed = 42
-
-[model.openai]               # used when backend = "openai"
-base_url = "http://localhost:8000/v1"
-api_key_env = "SC_API_KEY"   # optional, for remote OpenAI-compat servers
+```json
+// %APPDATA%\smart-coder\config.json  (illustrative — every field is optional;
+// a missing one keeps the compiled default rather than failing the launch)
+{
+  "base_url": "http://localhost:8000/v1",
+  "model": "gemma4:e4b",
+  "key": null,
+  "orchestrator_url": "http://localhost:8000/v1",
+  "orchestrator_model": "qwen3-coder-30b-a3b",
+  "orchestrator_key": null
+}
 ```
 
 Multiple named profiles are allowed (e.g. a fast `planner` model and a separate

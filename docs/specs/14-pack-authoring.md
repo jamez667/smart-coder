@@ -1,4 +1,6 @@
 # 14 — Pack authoring
+Status: Done — All 16 lints, draft→validate→retry(2)→REJECTED loop, DRAFT marker, self-critique test, and sc-comply/sc-model isolation implemented.
+Updated: 2026-07-25
 
 ## Principle
 

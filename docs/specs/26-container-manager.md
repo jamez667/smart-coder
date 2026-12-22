@@ -1,4 +1,6 @@
 # 26 — The container manager: the sandbox becomes visible
+Status: Planned — Prereqs exist (sc-ws- naming, sc-verify command builders, RunCommand capability); no container-manager plugin is built at all.
+Updated: 2026-09-13
 
 ## Principle
 

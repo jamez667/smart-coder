@@ -1,4 +1,6 @@
 # 03 — The agent loop
+Status: Done — PLAN/ACT/OBSERVE/VERIFY, HarnessFault kinds, stall ladder, and deterministic replay all implemented as described.
+Updated: 2026-09-11
 
 ## Principle
 

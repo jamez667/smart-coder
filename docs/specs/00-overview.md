@@ -1,4 +1,6 @@
 # 00 — Overview, goals & non-goals
+Status: Done — Vision, goals and non-goals all realized — swarm, Claude peer surface, craft mode, queue/runner, compliance boundary all exist in code.
+Updated: 2026-08-09
 
 ## Vision
 

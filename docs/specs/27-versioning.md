@@ -1,4 +1,6 @@
 # 27 — Versioning: what the client is, and what it will load
+Status: Partial — Protocol range-check and per-plugin version tracking done; client build-stamp, --version, and handshake client version are not.
+Updated: 2026-09-22
 
 ## Principle
 

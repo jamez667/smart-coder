@@ -1,4 +1,6 @@
 # 17 — Spec traceability & drift
+Status: Done — Manifest, anchors, resolve, coverage, status lattice, CLI, and CI gate all implemented, tested, and wired exactly as specced.
+Updated: 2026-08-01
 
 ## Principle
 

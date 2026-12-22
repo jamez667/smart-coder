@@ -1,4 +1,6 @@
 # 28 — The sync bar: git over a network, in a GUI
+Status: Done — All three rules fully built: off-thread net ops, mutating cancel button, process-tree kill with closed stdin and non-blocking cancel.
+Updated: 2026-09-14
 
 ## Principle
 

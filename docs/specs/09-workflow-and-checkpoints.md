@@ -1,4 +1,6 @@
 # 09 — Workflow & human checkpoints
+Status: Done — All five phases, gates (minimal/standard/full + --gates), send-back, and OpenSpec artifact dirs/state.json resume all implemented.
+Updated: 2026-07-30
 
 ## Principle
 

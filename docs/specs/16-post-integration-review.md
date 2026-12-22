@@ -1,4 +1,6 @@
 # 16 — Post-integration review
+Status: Partial — Core engine (lenses, corroboration, anchoring, ranking, swarm gate/retry/checkpoint) built; multi-reviewer panel and desktop-client rendering not built.
+Updated: 2026-07-31
 
 ## Principle
 
